@@ -77,6 +77,11 @@ on:
         type: string
         required: false
         default: ""
+      d1_schema_files:
+        description: Optional comma-separated D1 SQL schema/migration files (relative to working_directory) to dry-run in memory
+        type: string
+        required: false
+        default: ""
       node_version:
         description: Node.js version
         type: string
@@ -167,6 +172,15 @@ jobs:
           if [[ ! -x node_modules/.bin/wrangler ]]; then
             npm install --prefix "$RUNNER_TEMP/cloudflare-tools" --no-audit --no-fund "wrangler@${WRANGLER_VERSION}"
           fi
+
+      - name: Dry-run D1 SQL schema/migrations in memory
+        if: ${{ inputs.d1_schema_files != '' }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          D1_SCHEMA_FILES: ${{ inputs.d1_schema_files }}
+        run: |
+          set -euo pipefail
+          python3 "$RUNNER_TEMP/cloud-deploy-kit/scripts/check_d1_migrations.py" --files "$D1_SCHEMA_FILES"
 
       - name: Run pre-build tests
         if: ${{ inputs.test_command != '' }}
