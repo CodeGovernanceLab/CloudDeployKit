@@ -144,9 +144,19 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.print_var:
+        from urllib.parse import urlsplit
         _, cfg = load_config(args.config)
-        val = (cfg.get("vars") or {}).get(args.print_var, "")
-        print(val if isinstance(val, str) else "")
+        vars_map = cfg.get("vars") or {}
+        for candidate in (k.strip() for k in args.print_var.split(",") if k.strip()):
+            val = vars_map.get(candidate, "")
+            if isinstance(val, str) and val.strip():
+                parsed = urlsplit(val.strip())
+                if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+                    print(f"ERROR: {candidate} must be an HTTPS URL without credentials", file=sys.stderr)
+                    return 1
+                print(f"{parsed.scheme}://{parsed.netloc}")
+                return 0
+        print("")
         return 0
 
     print("Sanitized config summary:", json.dumps(summary, indent=2, sort_keys=True))
