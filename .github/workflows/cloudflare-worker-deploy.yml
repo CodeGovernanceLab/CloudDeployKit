@@ -97,6 +97,11 @@ on:
         type: string
         required: false
         default: "4.152.0"
+      submodules:
+        description: Checkout git submodules ('false', 'true', or 'recursive')
+        type: string
+        required: false
+        default: "false"
     secrets:
       CLOUDFLARE_ACCOUNT_ID:
         required: true
@@ -137,6 +142,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: true
+          submodules: ${{ inputs.submodules }}
           persist-credentials: false
 
       - name: Set up Python
