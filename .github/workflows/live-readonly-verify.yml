@@ -1,0 +1,106 @@
+name: Reusable Live Read-Only Browser Verification
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Optional GitHub Environment name (leave empty for GitHub Free private repos)
+        type: string
+        required: false
+        default: ""
+      base_url:
+        description: Live HTTPS site base URL to verify
+        type: string
+        required: true
+      cookie_name:
+        description: Session cookie name expected by the app read-only verification middleware
+        type: string
+        required: false
+        default: "__readonly_verify"
+      pages_json:
+        description: JSON array of pages to verify, e.g. [{"path":"/","selector":"main"}]
+        type: string
+        required: false
+        default: '[{"path":"/"}]'
+      write_guard_path:
+        description: Optional POST endpoint to confirm the read-only session is rejected with HTTP 403
+        type: string
+        required: false
+        default: ""
+      ttl_seconds:
+        description: Ephemeral token lifetime in seconds (30-600)
+        type: number
+        required: false
+        default: 300
+      upload_screenshots:
+        description: Upload full-page screenshots as artifact (enable ONLY on private repos to avoid leaking private data)
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      VERIFY_SESSION_SECRET:
+        required: true
+
+permissions: {}
+
+jobs:
+  verify-live:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    name: Live Read-Only Playwright Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch CloudDeployKit verifier scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: CodeGovernanceLab/CloudDeployKit
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Install Playwright and Chromium
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/pw-tools" --no-audit --no-fund playwright@1.58.2
+          "$RUNNER_TEMP/pw-tools/node_modules/.bin/playwright" install chromium
+
+      - name: Run ephemeral read-only live UI verification
+        env:
+          VERIFY_SESSION_SECRET: ${{ secrets.VERIFY_SESSION_SECRET }}
+          VERIFY_BASE_URL: ${{ inputs.base_url }}
+          VERIFY_COOKIE_NAME: ${{ inputs.cookie_name }}
+          VERIFY_PAGES_JSON: ${{ inputs.pages_json }}
+          VERIFY_WRITE_GUARD_PATH: ${{ inputs.write_guard_path }}
+          TTL_SECONDS: ${{ inputs.ttl_seconds }}
+          UPLOAD_SCREENSHOTS: ${{ inputs.upload_screenshots }}
+          NODE_PATH: ${{ runner.temp }}/pw-tools/node_modules
+        run: |
+          set -euo pipefail
+          token="$(python3 scripts/sign_readonly_session.py --ttl-seconds "$TTL_SECONDS" --audience "$VERIFY_BASE_URL")"
+          echo "::add-mask::$token"
+          export VERIFY_SESSION_TOKEN="$token"
+          if [[ "$UPLOAD_SCREENSHOTS" == "true" ]]; then
+            export VERIFY_SCREENSHOT_DIR="$RUNNER_TEMP/verify-screenshots"
+          fi
+          node scripts/playwright_readonly_verify.mjs
+
+      - name: Upload verification screenshots (private repos only)
+        if: ${{ always() && inputs.upload_screenshots }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: live-readonly-verify-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verify-screenshots
+          if-no-files-found: ignore
+          retention-days: 7
