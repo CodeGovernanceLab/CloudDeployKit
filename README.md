@@ -35,5 +35,8 @@ jobs:
       build_command: npm run build
       config_url_var: APP_ORIGIN
       probes_json: '[{"path":"/","status":200},{"path":"/api/overview","status":401}]'
-    secrets: inherit
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_WRANGLER_CONFIG: ${{ secrets.CLOUDFLARE_WRANGLER_CONFIG }}
 ```
