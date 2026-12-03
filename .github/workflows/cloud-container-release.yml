@@ -12,6 +12,21 @@ on:
       operation:
         required: true
         type: string
+      enforce_finops:
+        description: Fail preflight if Cloud Run Service violates scale-to-zero, max-instances cap, or uses the default Compute Engine SA
+        required: false
+        default: false
+        type: boolean
+      allow_always_on:
+        description: Explicitly allow minInstanceCount > 0 when enforce_finops is true
+        required: false
+        default: false
+        type: boolean
+      max_instances_limit:
+        description: Upper bound for Cloud Run Service maxInstanceCount when enforce_finops is true
+        required: false
+        default: 10
+        type: number
     secrets:
       DEPLOY_CLIENT_ID:
         required: false
@@ -66,6 +81,9 @@ jobs:
         env:
           PROVIDER: ${{ inputs.provider }}
           OPERATION: ${{ inputs.operation }}
+          ENFORCE_FINOPS: ${{ inputs.enforce_finops }}
+          ALLOW_ALWAYS_ON: ${{ inputs.allow_always_on }}
+          MAX_INSTANCES_LIMIT: ${{ inputs.max_instances_limit }}
           RESOURCE: ${{ secrets.DEPLOY_RESOURCE || vars.DEPLOY_RESOURCE }}
           PREVIOUS: ${{ secrets.DEPLOY_PREVIOUS_IMAGE || vars.DEPLOY_PREVIOUS_IMAGE }}
           CANDIDATE: ${{ secrets.DEPLOY_CANDIDATE_IMAGE || vars.DEPLOY_CANDIDATE_IMAGE }}
@@ -257,6 +275,28 @@ jobs:
               return state == "CONDITION_SUCCEEDED"
 
 
+          def check_gcp_service_finops(service):
+              enforce = os.environ.get("ENFORCE_FINOPS", "false").lower() == "true"
+              allow_always_on = os.environ.get("ALLOW_ALWAYS_ON", "false").lower() == "true"
+              max_limit = int(os.environ.get("MAX_INSTANCES_LIMIT", "10") or "10")
+              tpl = service.get("template", {})
+              sa = tpl.get("serviceAccount", "")
+              scaling = tpl.get("scaling", {})
+              min_inst = int(scaling.get("minInstanceCount", 0) or 0)
+              max_inst = int(scaling.get("maxInstanceCount", 0) or 0)
+              findings = []
+              if not sa or sa.endswith("-compute@developer.gserviceaccount.com"):
+                  findings.append("Cloud Run service uses the default Compute Engine service account; bind a dedicated least-privilege runtime SA")
+              if min_inst > 0 and not allow_always_on:
+                  findings.append(f"minInstanceCount={min_inst} incurs 24x7 idle billing (set allow_always_on=true to override)")
+              if max_inst == 0 or max_inst > max_limit:
+                  findings.append(f"maxInstanceCount={max_inst} exceeds FinOps cap ({max_limit})")
+              for msg in findings:
+                  print(f"::warning::FinOps/IAM guard: {msg}")
+              if enforce and findings:
+                  raise RuntimeError("FinOps/IAM guard failed: " + "; ".join(findings))
+
+
           def release_service(resource, previous, candidate, operation):
               if operation not in {"verify", "deploy"}:
                   raise ValueError("Cloud Run Service supports only verify or zero-traffic deploy")
@@ -271,6 +311,7 @@ jobs:
               before = read()
               if not service_settled(before):
                   raise RuntimeError("Cloud Run service is not ready for an update")
+              check_gcp_service_finops(before)
               exposure = service_exposure(before)
               if exposure[:2] != ("INGRESS_TRAFFIC_INTERNAL_ONLY", False):
                   raise RuntimeError("Expected internal ingress with invoker IAM enabled")

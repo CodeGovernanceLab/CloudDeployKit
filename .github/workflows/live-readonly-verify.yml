@@ -3,6 +3,10 @@ name: Reusable Live Read-Only Browser Verification
 on:
   workflow_call:
     inputs:
+      kit_ref:
+        description: Full 40-character commit SHA of CodeGovernanceLab/CloudDeployKit to check out helper scripts from (must match caller's pinned uses SHA)
+        type: string
+        required: true
       environment:
         description: Optional GitHub Environment name (leave empty for GitHub Free private repos)
         type: string
@@ -53,11 +57,21 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Validate pinned CloudDeployKit commit SHA
+        env:
+          KIT_REF: ${{ inputs.kit_ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$KIT_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: kit_ref must be a full 40-character lowercase hex commit SHA (got '$KIT_REF'). Mutable refs like 'main' are forbidden when VERIFY_SESSION_SECRET is bound." >&2
+            exit 1
+          fi
+
       - name: Fetch CloudDeployKit verifier scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: CodeGovernanceLab/CloudDeployKit
-          ref: main
+          ref: ${{ inputs.kit_ref }}
           persist-credentials: false
 
       - name: Set up Python
@@ -89,6 +103,7 @@ jobs:
         run: |
           set -euo pipefail
           token="$(python3 scripts/sign_readonly_session.py --ttl-seconds "$TTL_SECONDS" --audience "$VERIFY_BASE_URL")"
+          unset VERIFY_SESSION_SECRET
           echo "::add-mask::$token"
           export VERIFY_SESSION_TOKEN="$token"
           if [[ "$UPLOAD_SCREENSHOTS" == "true" ]]; then
