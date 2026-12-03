@@ -1,0 +1,132 @@
+name: Reusable Unattended Gemini API Key Rotation (GCP WIF OIDC)
+
+on:
+  workflow_call:
+    inputs:
+      kit_ref:
+        description: Full 40-character commit SHA of CodeGovernanceLab/CloudDeployKit
+        type: string
+        required: true
+      environment:
+        description: Optional GitHub Environment name holding WIF settings (leave empty for GitHub Free private repos)
+        type: string
+        required: false
+        default: ""
+      gcp_project_id:
+        description: GCP Project ID dedicated to Gemini Developer API keys (separate Free vs Paid projects)
+        type: string
+        required: true
+      key_prefix:
+        description: Display-name prefix for managed keys (lowercase alphanumeric + hyphen, e.g. gha-pb-gemini)
+        type: string
+        required: true
+      target_repo:
+        description: Target GitHub repository (owner/repo) to receive the rotated secret
+        type: string
+        required: true
+      target_environment:
+        description: Optional target GitHub Environment in target_repo (empty for repo secret on private repos)
+        type: string
+        required: false
+        default: ""
+      target_secret_name:
+        description: Secret name to update in target_repo
+        type: string
+        required: false
+        default: GEMINI_API_KEY
+      grace_hours:
+        description: Overlap window in hours before deleting older managed keys
+        type: number
+        required: false
+        default: 24
+      dry_run:
+        description: Validate OIDC auth and preview rotation without creating or deleting keys
+        type: boolean
+        required: false
+        default: true
+    secrets:
+      GCP_WIF_PROVIDER:
+        description: GCP Workload Identity Provider resource name
+        required: true
+      GCP_ROTATOR_SERVICE_ACCOUNT:
+        description: Dedicated least-privilege SA with roles/serviceusage.apiKeysAdmin on gcp_project_id only
+        required: true
+      SECRET_WRITER_GH_TOKEN:
+        description: Fine-grained token with Actions Secrets write on target_repo only
+        required: true
+
+permissions: {}
+
+jobs:
+  rotate-gemini-key:
+    name: Rotate Restricted Gemini API Key via OIDC
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: gemini-key-rotate-${{ inputs.gcp_project_id }}-${{ inputs.key_prefix }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Validate pinned CloudDeployKit commit SHA
+        env:
+          KIT_REF: ${{ inputs.kit_ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$KIT_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: kit_ref must be a full 40-character lowercase hex commit SHA (got '$KIT_REF')." >&2
+            exit 1
+          fi
+
+      - name: Checkout CloudDeployKit rotation scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: CodeGovernanceLab/CloudDeployKit
+          ref: ${{ inputs.kit_ref }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Exchange GitHub OIDC for short-lived GCP access token
+        id: gcp
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_ROTATOR_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_lifetime: 600s
+          create_credentials_file: false
+          export_environment_variables: false
+
+      - name: Run unattended dual-key Gemini API rotation
+        env:
+          GOOGLE_ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
+          GH_TOKEN: ${{ secrets.SECRET_WRITER_GH_TOKEN }}
+          GCP_PROJECT_ID: ${{ inputs.gcp_project_id }}
+          KEY_PREFIX: ${{ inputs.key_prefix }}
+          TARGET_REPO: ${{ inputs.target_repo }}
+          TARGET_ENV: ${{ inputs.target_environment }}
+          TARGET_SECRET: ${{ inputs.target_secret_name }}
+          GRACE_HOURS: ${{ inputs.grace_hours }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(
+            --project-id "$GCP_PROJECT_ID"
+            --key-prefix "$KEY_PREFIX"
+            --target-repo "$TARGET_REPO"
+            --target-secret-name "$TARGET_SECRET"
+            --grace-hours "$GRACE_HOURS"
+          )
+          if [[ -n "$TARGET_ENV" ]]; then
+            args+=(--target-environment "$TARGET_ENV")
+          fi
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          python3 scripts/rotate_gemini_apikey.py "${args[@]}"

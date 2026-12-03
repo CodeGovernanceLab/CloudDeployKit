@@ -28,7 +28,8 @@ Format: `<domain>-<app>-<component>[-<env>]` (lowercase ASCII, digits, hyphens o
 ### Cloudflare
 - Scope every CI API token to a **single account** (`Include -> Specific account`) and only the exact resource types used (`Workers Scripts: Edit`, `Cloudflare Pages: Edit`, `D1: Edit`, etc.).
 - Public repositories must store `CLOUDFLARE_*` secrets in a protected GitHub Environment (e.g. `web-production`) restricted to `main`/`master`; repository-level `CLOUDFLARE_*` secrets must be empty.
-- Rotate CI API tokens every 180 days.
+- Unattended-operation policy: do NOT store high-privilege org admin keys in CI solely for auto-rotation, and do NOT impose manual 90-day rotation chores. Rely on single-account/project isolation, restricted scopes, and hard spend caps; rotate manually only on incident or scope change.
+- For **Gemini**, prefer Vertex AI via WIF OIDC / Runtime SA (zero API key), or use `.github/workflows/gemini-apikey-rotate.yml` for fully unattended WIF OIDC dual-key rotation of `generativelanguage.googleapis.com`-restricted API keys.
 
 ### Google Cloud (GCP)
 - **Zero long-lived Service Account JSON keys**. Authenticate via Workload Identity Federation (OIDC) with an `attribute_condition` pinned to both `assertion.repository` and `assertion.ref == 'refs/heads/main'`.
