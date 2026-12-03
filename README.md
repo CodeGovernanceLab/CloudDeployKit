@@ -25,6 +25,8 @@ permissions: {}
 jobs:
   deploy:
     uses: CodeGovernanceLab/CloudDeployKit/.github/workflows/cloudflare-worker-deploy.yml@<FULL_COMMIT_SHA>
+    permissions:
+      contents: read
     with:
       dry_run: ${{ inputs.dry_run }}
       runtime: node-worker
