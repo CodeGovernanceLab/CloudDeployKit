@@ -1,0 +1,332 @@
+name: Reusable Cloudflare Worker Deploy
+
+on:
+  workflow_call:
+    inputs:
+      dry_run:
+        description: Build and run --dry-run only without deploying to production
+        type: boolean
+        required: false
+        default: true
+      runtime:
+        description: Deployment strategy (node-worker, provenance-script, python-pywrangler, static-wrangler)
+        type: string
+        required: false
+        default: node-worker
+      environment:
+        description: Optional GitHub Environment name (leave empty for GitHub Free private repos)
+        type: string
+        required: false
+        default: ""
+      concurrency_group:
+        description: Optional concurrency group (e.g. shared with archive publish workflows)
+        type: string
+        required: false
+        default: ""
+      working_directory:
+        description: Relative directory containing wrangler config and build commands
+        type: string
+        required: false
+        default: "."
+      config_file:
+        description: Wrangler config file name relative to working_directory
+        type: string
+        required: false
+        default: "wrangler.local.jsonc"
+      materialize_config:
+        description: Write CLOUDFLARE_WRANGLER_CONFIG secret to config_file and remove it afterwards
+        type: boolean
+        required: false
+        default: true
+      test_command:
+        description: Optional test command to run before build (e.g. npm test)
+        type: string
+        required: false
+        default: ""
+      build_command:
+        description: Optional build command (e.g. npm run build)
+        type: string
+        required: false
+        default: ""
+      deploy_command:
+        description: Optional custom deploy command for provenance-script strategy
+        type: string
+        required: false
+        default: "npm run deploy"
+      receipt_artifact_path:
+        description: Optional path to provenance receipts to upload (for provenance-script)
+        type: string
+        required: false
+        default: ""
+      worker_base_url:
+        description: Worker base URL for post-deploy HTTP probes (optional if config_url_var is set)
+        type: string
+        required: false
+        default: ""
+      config_url_var:
+        description: Optional var key inside wrangler config to fall back to when worker_base_url is empty (e.g. APP_ORIGIN)
+        type: string
+        required: false
+        default: ""
+      probes_json:
+        description: JSON array of HTTP probes, e.g. [{"path":"/","status":200},{"path":"/api/overview","status":401}]
+        type: string
+        required: true
+      extra_forbidden_vars:
+        description: Comma-separated extra var keys forbidden in plain wrangler vars
+        type: string
+        required: false
+        default: ""
+      node_version:
+        description: Node.js version
+        type: string
+        required: false
+        default: "22"
+      python_version:
+        description: Python version
+        type: string
+        required: false
+        default: "3.13"
+      wrangler_version:
+        description: Pinned wrangler version used when no local node_modules/wrangler exists
+        type: string
+        required: false
+        default: "4.152.0"
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID:
+        required: true
+      CLOUDFLARE_API_TOKEN:
+        required: true
+      CLOUDFLARE_WRANGLER_CONFIG:
+        required: false
+
+permissions: {}
+
+jobs:
+  deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    name: Cloudflare Worker Deploy (${{ inputs.runtime }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: ${{ inputs.concurrency_group != '' && inputs.concurrency_group || format('cloudflare-worker-deploy-{0}', github.repository) }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch CloudDeployKit helper scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: CodeGovernanceLab/CloudDeployKit
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Stage helper scripts outside workspace
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cloud-deploy-kit"
+          cp -R scripts "$RUNNER_TEMP/cloud-deploy-kit/scripts"
+
+      - name: Checkout target repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Install Node dependencies
+        if: ${{ inputs.runtime == 'node-worker' || inputs.runtime == 'provenance-script' }}
+        working-directory: ${{ inputs.working_directory }}
+        run: npm ci
+
+      - name: Install uv and sync Python Worker environment
+        if: ${{ inputs.runtime == 'python-pywrangler' }}
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check uv
+          uv sync --frozen
+
+      - name: Install pinned wrangler without deployment credentials
+        if: ${{ inputs.runtime == 'static-wrangler' || inputs.runtime == 'python-pywrangler' }}
+        env:
+          WRANGLER_VERSION: ${{ inputs.wrangler_version }}
+        run: npm install --prefix "$RUNNER_TEMP/cloudflare-tools" --no-audit --no-fund "wrangler@${WRANGLER_VERSION}"
+
+      - name: Run pre-build tests
+        if: ${{ inputs.test_command != '' }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          TEST_COMMAND: ${{ inputs.test_command }}
+        run: |
+          set -euo pipefail
+          bash -lc "$TEST_COMMAND"
+
+      - name: Build application assets
+        if: ${{ inputs.build_command != '' && (inputs.runtime != 'provenance-script' || inputs.dry_run) }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          BUILD_COMMAND: ${{ inputs.build_command }}
+        run: |
+          set -euo pipefail
+          bash -lc "$BUILD_COMMAND"
+
+      - name: Materialize and validate wrangler config
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_WRANGLER_CONFIG: ${{ secrets.CLOUDFLARE_WRANGLER_CONFIG }}
+          CONFIG_FILE: ${{ inputs.config_file }}
+          MATERIALIZE_CONFIG: ${{ inputs.materialize_config }}
+          EXTRA_FORBIDDEN_VARS: ${{ inputs.extra_forbidden_vars }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
+            echo "Missing secret CLOUDFLARE_ACCOUNT_ID" >&2
+            exit 1
+          fi
+          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+            echo "Missing secret CLOUDFLARE_API_TOKEN" >&2
+            exit 1
+          fi
+          if [[ "$MATERIALIZE_CONFIG" == "true" ]]; then
+            if [[ -z "${CLOUDFLARE_WRANGLER_CONFIG:-}" ]]; then
+              echo "Missing secret CLOUDFLARE_WRANGLER_CONFIG" >&2
+              exit 1
+            fi
+            umask 077
+            printf '%s\n' "$CLOUDFLARE_WRANGLER_CONFIG" > "$CONFIG_FILE"
+          fi
+          python3 "$RUNNER_TEMP/cloud-deploy-kit/scripts/validate_wrangler_config.py" \
+            --config "$CONFIG_FILE" \
+            --expected-account-id "$CLOUDFLARE_ACCOUNT_ID" \
+            --extra-forbidden-vars "$EXTRA_FORBIDDEN_VARS"
+
+      - name: Dry-run Worker packaging and deploy
+        if: ${{ inputs.dry_run || inputs.runtime != 'provenance-script' }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RUNTIME: ${{ inputs.runtime }}
+          CONFIG_FILE: ${{ inputs.config_file }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          if [[ "$RUNTIME" == "python-pywrangler" ]]; then
+            uv run pywrangler deploy --dry-run --outdir "$RUNNER_TEMP/worker-dry-run"
+          elif [[ "$RUNTIME" == "static-wrangler" ]]; then
+            "$RUNNER_TEMP/cloudflare-tools/node_modules/.bin/wrangler" deploy --config "$CONFIG_FILE" --dry-run --outdir "$RUNNER_TEMP/worker-dry-run"
+          else
+            npx --no-install wrangler deploy --config "$CONFIG_FILE" --dry-run --outdir "$RUNNER_TEMP/worker-dry-run"
+          fi
+
+      - name: Deploy Worker to Cloudflare
+        if: ${{ !inputs.dry_run }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RUNTIME: ${{ inputs.runtime }}
+          CONFIG_FILE: ${{ inputs.config_file }}
+          DEPLOY_COMMAND: ${{ inputs.deploy_command }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          if [[ "$RUNTIME" == "provenance-script" ]]; then
+            bash -lc "$DEPLOY_COMMAND"
+          elif [[ "$RUNTIME" == "python-pywrangler" ]]; then
+            uv run pywrangler deploy
+          elif [[ "$RUNTIME" == "static-wrangler" ]]; then
+            "$RUNNER_TEMP/cloudflare-tools/node_modules/.bin/wrangler" deploy --config "$CONFIG_FILE"
+          else
+            npx --no-install wrangler deploy --config "$CONFIG_FILE"
+          fi
+
+      - name: Upload provenance receipt
+        if: ${{ always() && !inputs.dry_run && inputs.receipt_artifact_path != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: worker-deploy-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ inputs.receipt_artifact_path }}
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Post-deploy readback and HTTP verification
+        if: ${{ !inputs.dry_run }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RUNTIME: ${{ inputs.runtime }}
+          CONFIG_FILE: ${{ inputs.config_file }}
+          WORKER_BASE_URL: ${{ inputs.worker_base_url }}
+          CONFIG_URL_VAR: ${{ inputs.config_url_var }}
+          PROBES_JSON: ${{ inputs.probes_json }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          if [[ "$RUNTIME" == "static-wrangler" || "$RUNTIME" == "python-pywrangler" ]]; then
+            wrangler_bin="$RUNNER_TEMP/cloudflare-tools/node_modules/.bin/wrangler"
+          else
+            wrangler_bin="node_modules/.bin/wrangler"
+          fi
+
+          deployments_json="$RUNNER_TEMP/deployments.json"
+          version_json="$RUNNER_TEMP/version.json"
+          "$wrangler_bin" deployments list --config "$CONFIG_FILE" --json > "$deployments_json"
+          latest_version_id="$(node -e '
+            const fs = require("fs");
+            const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const list = Array.isArray(data) ? data : (data.items ?? data.deployments ?? []);
+            if (!list.length) process.exit(1);
+            const latest = list.reduce((a, b) => (a.created_on > b.created_on ? a : b));
+            const v = (latest.versions ?? [])[0];
+            if (!v || !v.version_id) process.exit(1);
+            console.log(v.version_id);
+          ' "$deployments_json")"
+          "$wrangler_bin" versions view "$latest_version_id" --config "$CONFIG_FILE" --json > "$version_json"
+          node -e '
+            const fs = require("fs");
+            const v = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const bindings = v.resources?.bindings ?? [];
+            const summary = {
+              version_id: v.id,
+              binding_count: bindings.length,
+              bindings: bindings.map((b) => b.type + ":" + b.name).sort(),
+            };
+            console.log("Live readback:", JSON.stringify(summary, null, 2));
+          ' "$version_json"
+
+          base_url="${WORKER_BASE_URL:-}"
+          if [[ -z "$base_url" && -n "${CONFIG_URL_VAR:-}" ]]; then
+            base_url="$(python3 "$RUNNER_TEMP/cloud-deploy-kit/scripts/validate_wrangler_config.py" \
+              --config "$CONFIG_FILE" \
+              --expected-account-id "$CLOUDFLARE_ACCOUNT_ID" \
+              --print-var "$CONFIG_URL_VAR")"
+          fi
+          if [[ -z "$base_url" ]]; then
+            echo "Missing worker_base_url (and config_url_var did not yield a URL)" >&2
+            exit 1
+          fi
+          python3 "$RUNNER_TEMP/cloud-deploy-kit/scripts/verify_http_probes.py" \
+            --base-url "$base_url" \
+            --probes-json "$PROBES_JSON"
+
+      - name: Clean up materialized wrangler config
+        if: ${{ always() && inputs.materialize_config }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          CONFIG_FILE: ${{ inputs.config_file }}
+        run: rm -f "$CONFIG_FILE"
