@@ -24,7 +24,6 @@ FORBIDDEN_VAR_PATTERNS = (
     re.compile(r"(?:^|_)PRIVATE_KEY$"),
     re.compile(r"(?:^|_)APP_KEY$"),
     re.compile(r"(?:^|_)PASSWORD$"),
-    re.compile(r"^GITHUB_CLIENT_ID$"),
 )
 
 

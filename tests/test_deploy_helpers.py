@@ -46,7 +46,7 @@ class ValidateWranglerConfigTests(unittest.TestCase):
             validate_config(cfg, expected_account_id="a" * 32)
 
     def test_rejects_runtime_secret_keys_including_app_key(self):
-        for key in ("SESSION_SECRET", "PROCESSOR_TOKEN", "SCREEN_RESUME_APP_KEY", "GITHUB_CLIENT_ID"):
+        for key in ("SESSION_SECRET", "PROCESSOR_TOKEN", "SCREEN_RESUME_APP_KEY", "DB_PASSWORD"):
             cfg = self._write("wrangler.local.jsonc", f'{{"name":"demo","vars":{{"{key}":"x"}}}}')
             with self.assertRaisesRegex(ValueError, "Runtime secret"):
                 validate_config(cfg, expected_account_id="a" * 32)
