@@ -1,0 +1,112 @@
+name: Reusable Cloudflare Pages Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Optional GitHub Environment name (leave empty for GitHub Free private repos)
+        type: string
+        required: false
+        default: ""
+      working_directory:
+        description: Relative directory containing package.json
+        type: string
+        required: false
+        default: "."
+      build_command:
+        description: Build command (e.g. npm run build)
+        type: string
+        required: false
+        default: "npm run build"
+      output_directory:
+        description: Built static directory relative to repository root
+        type: string
+        required: true
+      project_name:
+        description: Cloudflare Pages project name
+        type: string
+        required: true
+      branch:
+        description: Target branch name for Pages deploy
+        type: string
+        required: false
+        default: "main"
+      node_version:
+        description: Node.js version
+        type: string
+        required: false
+        default: "22"
+      wrangler_version:
+        description: Pinned wrangler version
+        type: string
+        required: false
+        default: "4.152.0"
+      dry_run:
+        description: Build only without uploading to Cloudflare Pages
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID:
+        required: true
+      CLOUDFLARE_API_TOKEN:
+        required: true
+
+permissions: {}
+
+jobs:
+  deploy:
+    if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' }}
+    name: Cloudflare Pages Deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: cloudflare-pages-deploy-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Install dependencies
+        working-directory: ${{ inputs.working_directory }}
+        run: npm ci
+
+      - name: Build Pages assets
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          BUILD_COMMAND: ${{ inputs.build_command }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          bash -lc "$BUILD_COMMAND"
+
+      - name: Install pinned wrangler without deployment credentials
+        if: ${{ !inputs.dry_run }}
+        env:
+          WRANGLER_VERSION: ${{ inputs.wrangler_version }}
+        run: npm install --prefix "$RUNNER_TEMP/cloudflare-tools" --no-audit --no-fund "wrangler@${WRANGLER_VERSION}"
+
+      - name: Deploy to Cloudflare Pages
+        if: ${{ !inputs.dry_run }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          OUTPUT_DIRECTORY: ${{ inputs.output_directory }}
+          PROJECT_NAME: ${{ inputs.project_name }}
+          PAGES_BRANCH: ${{ inputs.branch }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/cloudflare-tools/node_modules/.bin/wrangler" pages deploy "$OUTPUT_DIRECTORY" \
+            --project-name "$PROJECT_NAME" \
+            --branch "$PAGES_BRANCH"
