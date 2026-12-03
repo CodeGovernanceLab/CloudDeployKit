@@ -1,0 +1,57 @@
+name: Reusable Cloud Secret-Scope & FinOps Audit
+
+on:
+  workflow_call:
+    inputs:
+      kit_ref:
+        description: Full 40-character commit SHA of CodeGovernanceLab/CloudDeployKit
+        type: string
+        required: true
+      repos:
+        description: Comma-separated list of owner/repo targets to audit
+        type: string
+        required: true
+    secrets:
+      AUDIT_GITHUB_TOKEN:
+        description: Fine-grained read-only token with Secrets metadata read on target repos
+        required: true
+
+permissions: {}
+
+jobs:
+  audit-secret-scope:
+    name: Read-Only Secret-Scope Drift Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Validate pinned CloudDeployKit commit SHA
+        env:
+          KIT_REF: ${{ inputs.kit_ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$KIT_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: kit_ref must be a full 40-character lowercase hex commit SHA (got '$KIT_REF')." >&2
+            exit 1
+          fi
+
+      - name: Checkout CloudDeployKit audit scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: CodeGovernanceLab/CloudDeployKit
+          ref: ${{ inputs.kit_ref }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Run read-only secret-scope audit
+        env:
+          GH_TOKEN: ${{ secrets.AUDIT_GITHUB_TOKEN }}
+          AUDIT_REPOS: ${{ inputs.repos }}
+        run: |
+          set -euo pipefail
+          python3 scripts/audit_repo_secrets.py --repos "$AUDIT_REPOS"
