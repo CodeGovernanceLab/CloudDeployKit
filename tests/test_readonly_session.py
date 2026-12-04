@@ -28,6 +28,12 @@ class ReadonlySessionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ttl_seconds"):
             issue_readonly_token("test-readonly-secret-key-32-bytes!", ttl_seconds=3600)
 
+    def test_rejects_future_iat(self):
+        secret = "test-readonly-secret-key-32-bytes!"
+        token = issue_readonly_token(secret, ttl_seconds=300, now=2000)
+        with self.assertRaisesRegex(ValueError, "future"):
+            verify_readonly_token(token, secret, now=1000)
+
 
 if __name__ == "__main__":
     unittest.main()
