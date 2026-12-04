@@ -68,8 +68,16 @@ def verify_readonly_token(
     if payload.get("role") != "readonly_verify" or payload.get("iss") != "cloud-deploy-kit":
         raise ValueError("Token is not a valid readonly_verify session")
     current = int(time.time() if now is None else now)
-    if int(payload.get("exp", 0)) <= current:
+    iat = payload.get("iat")
+    exp = payload.get("exp")
+    if not isinstance(iat, int) or isinstance(iat, bool) or not isinstance(exp, int) or isinstance(exp, bool):
+        raise ValueError("Invalid token timestamps")
+    if iat > current + 60:
+        raise ValueError("Token issued in the future")
+    if exp <= current:
         raise ValueError("Token expired")
+    if exp - iat <= 0 or exp - iat > MAX_TTL_SECONDS:
+        raise ValueError("Token TTL out of bounds")
     if expected_audience and payload.get("aud") != expected_audience:
         raise ValueError("Token audience mismatch")
     return payload

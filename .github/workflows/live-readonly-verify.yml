@@ -41,6 +41,16 @@ on:
         type: boolean
         required: false
         default: false
+      reject_login_redirect:
+        description: Fail verification if a non-login page redirects to /login or /auth/
+        type: boolean
+        required: false
+        default: true
+      upload_summary:
+        description: Upload sanitized JSON summary artifact (metadata counts only; safe for public repos)
+        type: boolean
+        required: false
+        default: true
     secrets:
       VERIFY_SESSION_SECRET:
         required: true
@@ -49,7 +59,7 @@ permissions: {}
 
 jobs:
   verify-live:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') }}
     name: Live Read-Only Playwright Verification
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -99,6 +109,8 @@ jobs:
           VERIFY_WRITE_GUARD_PATH: ${{ inputs.write_guard_path }}
           TTL_SECONDS: ${{ inputs.ttl_seconds }}
           UPLOAD_SCREENSHOTS: ${{ inputs.upload_screenshots }}
+          VERIFY_REJECT_LOGIN_REDIRECT: ${{ inputs.reject_login_redirect }}
+          VERIFY_SUMMARY_PATH: ${{ runner.temp }}/verify-summary.json
           NODE_PATH: ${{ runner.temp }}/pw-tools/node_modules
         run: |
           set -euo pipefail
@@ -110,6 +122,15 @@ jobs:
             export VERIFY_SCREENSHOT_DIR="$RUNNER_TEMP/verify-screenshots"
           fi
           node scripts/playwright_readonly_verify.mjs
+
+      - name: Upload verification summary (sanitized JSON)
+        if: ${{ always() && inputs.upload_summary }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: live-readonly-verify-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verify-summary.json
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload verification screenshots (private repos only)
         if: ${{ always() && inputs.upload_screenshots }}

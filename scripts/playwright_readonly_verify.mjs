@@ -1,99 +1,173 @@
 #!/usr/bin/env node
 /**
  * Headless Playwright verifier for live sites using an ephemeral read-only session cookie.
- * Never logs the cookie value; fails on HTTP >= 400, console errors, uncaught page errors,
- * or missing required selectors.
+ * Never logs the cookie value; fails on HTTP >= 400, unexpected login redirects, console errors,
+ * uncaught page errors, or missing required selectors.
  */
 import fs from "node:fs";
 import path from "node:path";
-import { chromium } from "playwright";
+import { pathToFileURL } from "node:url";
 
-const baseUrl = (process.env.VERIFY_BASE_URL || "").trim().replace(/\/+$/, "");
-const cookieName = (process.env.VERIFY_COOKIE_NAME || "__readonly_verify").trim();
-const cookieValue = (process.env.VERIFY_SESSION_TOKEN || "").trim();
-const pagesJson = process.env.VERIFY_PAGES_JSON || '[{"path":"/"}]';
-const writeGuardPath = (process.env.VERIFY_WRITE_GUARD_PATH || "").trim();
-const screenshotDir = (process.env.VERIFY_SCREENSHOT_DIR || "").trim();
-
-if (!baseUrl.startsWith("https://")) {
-  console.error("VERIFY_BASE_URL must be an HTTPS URL");
-  process.exit(1);
-}
-if (!cookieValue) {
-  console.error("Missing VERIFY_SESSION_TOKEN");
-  process.exit(1);
+export function isUnexpectedLoginRedirect(requestedPath, finalUrl) {
+  let finalPath;
+  try {
+    finalPath = new URL(finalUrl).pathname;
+  } catch {
+    return false;
+  }
+  const reqNorm = String(requestedPath || "/").split("?")[0];
+  const reqIsLogin = reqNorm === "/login" || reqNorm.startsWith("/auth/");
+  if (reqIsLogin) return false;
+  return finalPath === "/login" || finalPath.startsWith("/auth/");
 }
 
-const origin = new URL(baseUrl);
-const pages = JSON.parse(pagesJson);
-if (!Array.isArray(pages) || !pages.length) {
-  console.error("VERIFY_PAGES_JSON must be a non-empty JSON array");
-  process.exit(1);
+export function sanitizePathName(relPath) {
+  return String(relPath || "")
+    .replace(/[^a-zA-Z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "") || "home";
 }
 
-const browser = await chromium.launch({ headless: true });
-try {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-  await context.addCookies([
-    {
-      name: cookieName,
-      value: cookieValue,
-      domain: origin.hostname,
-      path: "/",
-      httpOnly: true,
-      secure: true,
-      sameSite: "Lax",
-    },
-  ]);
+export function buildSummaryPayload({ baseUrl, writeGuard, results, passed }) {
+  return {
+    base_url: String(baseUrl || ""),
+    write_guard: writeGuard || null,
+    pages: Array.isArray(results) ? results : [],
+    passed: Boolean(passed),
+  };
+}
 
-  if (writeGuardPath) {
-    const target = `${baseUrl}${writeGuardPath.startsWith("/") ? writeGuardPath : "/" + writeGuardPath}`;
-    const res = await context.request.post(target, { data: {} });
-    console.log(`Write-guard POST ${writeGuardPath} -> ${res.status()} (expected 403)`);
-    if (res.status() !== 403) {
-      throw new Error(`Read-only write guard failed on ${writeGuardPath}: got ${res.status()}, expected 403`);
-    }
+export async function runLiveVerify() {
+  const { chromium } = await import("playwright");
+  const baseUrl = (process.env.VERIFY_BASE_URL || "").trim().replace(/\/+$/, "");
+  const cookieName = (process.env.VERIFY_COOKIE_NAME || "__readonly_verify").trim();
+  const cookieValue = (process.env.VERIFY_SESSION_TOKEN || "").trim();
+  const pagesJson = process.env.VERIFY_PAGES_JSON || '[{"path":"/"}]';
+  const writeGuardPath = (process.env.VERIFY_WRITE_GUARD_PATH || "").trim();
+  const screenshotDir = (process.env.VERIFY_SCREENSHOT_DIR || "").trim();
+  const summaryPath = (process.env.VERIFY_SUMMARY_PATH || "").trim();
+  const rejectLoginRedirect = (process.env.VERIFY_REJECT_LOGIN_REDIRECT || "true").trim().toLowerCase() !== "false";
+
+  if (!baseUrl.startsWith("https://")) {
+    throw new Error("VERIFY_BASE_URL must be an HTTPS URL");
+  }
+  if (!cookieValue) {
+    throw new Error("Missing VERIFY_SESSION_TOKEN");
   }
 
-  if (screenshotDir) {
-    fs.mkdirSync(screenshotDir, { recursive: true });
+  const origin = new URL(baseUrl);
+  const pages = JSON.parse(pagesJson);
+  if (!Array.isArray(pages) || !pages.length) {
+    throw new Error("VERIFY_PAGES_JSON must be a non-empty JSON array");
   }
 
-  const page = await context.newPage();
-  for (let i = 0; i < pages.length; i += 1) {
-    const spec = pages[i];
-    const rel = String(spec.path || "/");
-    const url = `${baseUrl}${rel.startsWith("/") ? rel : "/" + rel}`;
-    const errors = [];
-    const onPageError = (err) => errors.push(`pageerror: ${err.message}`);
-    const onConsole = (msg) => {
-      if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
-    };
-    page.on("pageerror", onPageError);
-    page.on("console", onConsole);
+  const browser = await chromium.launch({ headless: true });
+  const results = [];
+  let writeGuard = null;
+  let passed = false;
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await context.addCookies([
+      {
+        name: cookieName,
+        value: cookieValue,
+        domain: origin.hostname,
+        path: "/",
+        httpOnly: true,
+        secure: true,
+        sameSite: "Lax",
+      },
+    ]);
 
-    const response = await page.goto(url, { waitUntil: "networkidle", timeout: 30000 });
-    const status = response ? response.status() : 0;
-    console.log(`Live UI ${rel} -> HTTP ${status}`);
-    if (status < 200 || status >= 400) {
-      throw new Error(`Unexpected HTTP status ${status} for ${rel}`);
+    if (writeGuardPath) {
+      const target = `${baseUrl}${writeGuardPath.startsWith("/") ? writeGuardPath : "/" + writeGuardPath}`;
+      const res = await context.request.post(target, { data: {} });
+      writeGuard = { path: writeGuardPath, status: res.status(), expected: 403, ok: res.status() === 403 };
+      console.log(`Write-guard POST ${writeGuardPath} -> ${res.status()} (expected 403)`);
+      if (res.status() !== 403) {
+        throw new Error(`Read-only write guard failed on ${writeGuardPath}: got ${res.status()}, expected 403`);
+      }
     }
-    if (spec.selector) {
-      await page.waitForSelector(String(spec.selector), { timeout: 15000 });
-      console.log(`  selector ok: ${spec.selector}`);
-    }
+
     if (screenshotDir) {
-      const safeName = rel.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") || "home";
-      await page.screenshot({ path: path.join(screenshotDir, `${i + 1}-${safeName}.png`), fullPage: true });
+      fs.mkdirSync(screenshotDir, { recursive: true });
     }
-    page.off("pageerror", onPageError);
-    page.off("console", onConsole);
 
-    if (errors.length) {
-      throw new Error(`Runtime errors on ${rel}:\n${errors.join("\n")}`);
+    const page = await context.newPage();
+    for (let i = 0; i < pages.length; i += 1) {
+      const spec = pages[i];
+      const rel = String(spec.path || "/");
+      const url = `${baseUrl}${rel.startsWith("/") ? rel : "/" + rel}`;
+      const pageErrors = [];
+      const consoleErrors = [];
+      const onPageError = (err) => pageErrors.push(`pageerror: ${err.message}`);
+      const onConsole = (msg) => {
+        if (msg.type() === "error") consoleErrors.push(`console.error: ${msg.text()}`);
+      };
+      page.on("pageerror", onPageError);
+      page.on("console", onConsole);
+
+      const started = Date.now();
+      const response = await page.goto(url, { waitUntil: "networkidle", timeout: 30000 });
+      const status = response ? response.status() : 0;
+      const finalUrl = page.url();
+      let finalPath = "";
+      try {
+        finalPath = new URL(finalUrl).pathname;
+      } catch {
+        finalPath = "";
+      }
+      console.log(`Live UI ${rel} -> HTTP ${status} (${finalPath})`);
+      if (status < 200 || status >= 400) {
+        throw new Error(`Unexpected HTTP status ${status} for ${rel}`);
+      }
+      if (rejectLoginRedirect && isUnexpectedLoginRedirect(rel, finalUrl)) {
+        throw new Error(`Unexpected login redirect for ${rel} -> ${finalPath}`);
+      }
+      let selectorOk = true;
+      if (spec.selector) {
+        await page.waitForSelector(String(spec.selector), { timeout: 15000 });
+        console.log(`  selector ok: ${spec.selector}`);
+      }
+      if (screenshotDir) {
+        const safeName = sanitizePathName(rel);
+        await page.screenshot({ path: path.join(screenshotDir, `${i + 1}-${safeName}.png`), fullPage: true });
+      }
+      page.off("pageerror", onPageError);
+      page.off("console", onConsole);
+
+      results.push({
+        path: rel,
+        final_path: finalPath,
+        status,
+        selector: spec.selector ? String(spec.selector) : null,
+        selector_ok: selectorOk,
+        load_ms: Date.now() - started,
+        console_errors_count: consoleErrors.length,
+        page_errors_count: pageErrors.length,
+      });
+
+      const errors = [...pageErrors, ...consoleErrors];
+      if (errors.length) {
+        throw new Error(`Runtime errors on ${rel}:\n${errors.join("\n")}`);
+      }
     }
+    passed = true;
+    console.log(`Live read-only verification passed (${pages.length} page(s)).`);
+  } finally {
+    if (summaryPath) {
+      fs.mkdirSync(path.dirname(summaryPath), { recursive: true });
+      fs.writeFileSync(
+        summaryPath,
+        JSON.stringify(buildSummaryPayload({ baseUrl, writeGuard, results, passed }), null, 2) + "\n",
+      );
+    }
+    await browser.close();
   }
-  console.log(`Live read-only verification passed (${pages.length} page(s)).`);
-} finally {
-  await browser.close();
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  runLiveVerify().catch((err) => {
+    console.error(err?.stack || String(err));
+    process.exit(1);
+  });
 }
