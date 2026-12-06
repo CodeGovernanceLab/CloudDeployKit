@@ -61,7 +61,7 @@ jobs:
   verify-live:
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') }}
     name: Live Read-Only Playwright Verification
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: ${{ inputs.environment }}
     permissions:
@@ -97,7 +97,7 @@ jobs:
       - name: Install Playwright and Chromium
         run: |
           set -euo pipefail
-          npm install --prefix "$RUNNER_TEMP/pw-tools" --no-audit --no-fund playwright@1.58.2
+          npm install --prefix "$RUNNER_TEMP/pw-tools" --no-audit --no-fund playwright@1.65.2
           "$RUNNER_TEMP/pw-tools/node_modules/.bin/playwright" install chromium
 
       - name: Run ephemeral read-only live UI verification
