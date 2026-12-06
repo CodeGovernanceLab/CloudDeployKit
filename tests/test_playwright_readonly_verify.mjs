@@ -1,9 +1,13 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
   buildSummaryPayload,
   isUnexpectedLoginRedirect,
+  loadPlaywright,
   sanitizePathName,
 } from "../scripts/playwright_readonly_verify.mjs";
 
@@ -42,4 +46,18 @@ test("buildSummaryPayload emits sanitized fields without cookies or body text", 
   assert.equal(payload.write_guard.ok, true);
   assert.equal(payload.pages.length, 1);
   assert.equal(text.includes("__readonly_verify"), false);
+});
+
+test("loadPlaywright resolves playwright from NODE_PATH directories", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cdk-pw-"));
+  try {
+    const pkgDir = path.join(tmp, "playwright");
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(path.join(pkgDir, "package.json"), JSON.stringify({ name: "playwright", main: "index.cjs" }));
+    fs.writeFileSync(path.join(pkgDir, "index.cjs"), "module.exports = { chromium: { marker: 'ok' } };\n");
+    const mod = loadPlaywright(tmp);
+    assert.equal(mod.chromium.marker, "ok");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

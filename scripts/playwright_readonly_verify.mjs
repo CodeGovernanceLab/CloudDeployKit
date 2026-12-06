@@ -5,8 +5,20 @@
  * uncaught page errors, or missing required selectors.
  */
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
+export function loadPlaywright(nodePath = process.env.NODE_PATH || "") {
+  const req = createRequire(import.meta.url);
+  for (const dir of String(nodePath).split(path.delimiter).filter(Boolean)) {
+    const candidate = path.join(dir, "playwright");
+    if (fs.existsSync(candidate)) {
+      return req(candidate);
+    }
+  }
+  return req("playwright");
+}
 
 export function isUnexpectedLoginRedirect(requestedPath, finalUrl) {
   let finalPath;
@@ -37,7 +49,7 @@ export function buildSummaryPayload({ baseUrl, writeGuard, results, passed }) {
 }
 
 export async function runLiveVerify() {
-  const { chromium } = await import("playwright");
+  const { chromium } = loadPlaywright();
   const baseUrl = (process.env.VERIFY_BASE_URL || "").trim().replace(/\/+$/, "");
   const cookieName = (process.env.VERIFY_COOKIE_NAME || "__readonly_verify").trim();
   const cookieValue = (process.env.VERIFY_SESSION_TOKEN || "").trim();
