@@ -1,0 +1,58 @@
+name: Reusable Cloudflare Token Health Check
+
+on:
+  workflow_call:
+    inputs:
+      kit_ref:
+        description: Full 40-character commit SHA of CodeGovernanceLab/CloudDeployKit
+        type: string
+        required: true
+      warn_days:
+        description: Fail and alert when token expires within this many days
+        type: number
+        required: false
+        default: 14
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        description: Scoped Cloudflare API token to verify (read-only /user/tokens/verify)
+        required: true
+
+permissions: {}
+
+jobs:
+  verify-token:
+    name: Verify Cloudflare API Token Health
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Validate pinned CloudDeployKit commit SHA
+        env:
+          KIT_REF: ${{ inputs.kit_ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$KIT_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: kit_ref must be a full 40-character lowercase hex commit SHA (got '$KIT_REF')." >&2
+            exit 1
+          fi
+
+      - name: Checkout CloudDeployKit health check script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: CodeGovernanceLab/CloudDeployKit
+          ref: ${{ inputs.kit_ref }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Check Cloudflare API token status and expiry
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WARN_DAYS: ${{ inputs.warn_days }}
+        run: |
+          set -euo pipefail
+          python3 scripts/check_cloudflare_token.py --warn-days "$WARN_DAYS"
