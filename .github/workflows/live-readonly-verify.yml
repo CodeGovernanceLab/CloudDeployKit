@@ -37,7 +37,7 @@ on:
         required: false
         default: 300
       upload_screenshots:
-        description: Upload full-page screenshots as artifact (enable ONLY on private repos to avoid leaking private data)
+        description: Capture only in private repositories on the approved synthetic test site
         type: boolean
         required: false
         default: false
@@ -74,6 +74,19 @@ jobs:
           set -euo pipefail
           if [[ ! "$KIT_REF" =~ ^[0-9a-f]{40}$ ]]; then
             echo "ERROR: kit_ref must be a full 40-character lowercase hex commit SHA (got '$KIT_REF'). Mutable refs like 'main' are forbidden when VERIFY_SESSION_SECRET is bound." >&2
+            exit 1
+          fi
+
+      - name: Restrict screenshots to an approved test site
+        if: ${{ inputs.upload_screenshots }}
+        env:
+          VISIBILITY: ${{ github.event.repository.visibility }}
+          TEST_SITE: ${{ vars.VERIFY_SYNTHETIC_BASE_URL }}
+          TARGET: ${{ inputs.base_url }}
+        run: |
+          set -euo pipefail
+          if [[ "$VISIBILITY" != "private" || -z "$TEST_SITE" || "$TARGET" != "$TEST_SITE" ]]; then
+            echo "Screenshots require a private repository and an approved synthetic test site." >&2
             exit 1
           fi
 
@@ -133,10 +146,10 @@ jobs:
           retention-days: 7
 
       - name: Upload verification screenshots (private repos only)
-        if: ${{ always() && inputs.upload_screenshots }}
+        if: ${{ success() && inputs.upload_screenshots }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: live-readonly-verify-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/verify-screenshots
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 1

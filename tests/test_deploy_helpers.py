@@ -1,9 +1,47 @@
+import subprocess
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
 from scripts.validate_wrangler_config import validate_config
 from scripts.verify_http_probes import run_probes
+
+
+class WorkflowBoundaryTests(unittest.TestCase):
+    workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+
+    def test_worker_token_scope(self):
+        workflow = (self.workflows / "cloudflare-worker-deploy.yml").read_text()
+        setup, deployment = workflow.split("- name: Deploy Worker to Cloudflare")
+        deployment, readback = deployment.split("- name: Post-deploy readback")
+        readback, probes = readback.split("- name: Verify HTTP probes")
+        for section in (setup, probes):
+            self.assertNotIn("secrets.CLOUDFLARE_API_TOKEN", section)
+            self.assertNotIn("secrets.CLOUDFLARE_READ_TOKEN", section)
+        self.assertIn("!inputs.dry_run", deployment)
+        self.assertIn("!inputs.dry_run", readback)
+        self.assertIn("secrets.CLOUDFLARE_READ_TOKEN", readback)
+        self.assertNotIn("secrets.CLOUDFLARE_API_TOKEN", readback)
+
+    def test_screenshot_site_and_visibility_check(self):
+        workflow = (self.workflows / "live-readonly-verify.yml").read_text()
+        guard = workflow.split("- name: Restrict screenshots")[1].split("- name: Fetch")[0]
+        command = textwrap.dedent(guard.split("run: |")[1])
+        site = "https://test.example"
+        for visibility, approved, allowed in [
+            ("public", site, False), ("internal", site, False),
+            ("private", "", False), ("private", site + "/other", False),
+            ("private", site, True),
+        ]:
+            with self.subTest(visibility=visibility, approved=approved):
+                result = subprocess.run(
+                    ["/bin/bash", "-c", command],
+                    env={"VISIBILITY": visibility, "TEST_SITE": approved, "TARGET": site},
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode == 0, allowed)
+        self.assertIn("success() && inputs.upload_screenshots", workflow)
 
 
 class ValidateWranglerConfigTests(unittest.TestCase):
