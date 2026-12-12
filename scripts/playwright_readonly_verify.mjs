@@ -46,6 +46,8 @@ export function buildSummaryPayload({ writeGuard, results, passed }) {
     },
     pages: results.map((result, index) => ({
       case_id: index + 1,
+      ...(result.error === "navigation_timeout" || result.error === "navigation_failed"
+        ? { error: result.error } : {}),
       status: result.status,
       selector_ok: result.selector_ok,
       load_ms: result.load_ms,
@@ -128,7 +130,15 @@ export async function runLiveVerify() {
       page.on("console", onConsole);
 
       const started = Date.now();
-      const response = await page.goto(url, { waitUntil: "networkidle", timeout: 30000 });
+      let response;
+      try {
+        response = await page.goto(url, { waitUntil: "networkidle", timeout: 30000 });
+      } catch (err) {
+        const error = err?.name === "TimeoutError" ? "navigation_timeout" : "navigation_failed";
+        results.push({ error });
+        console.error(`Live UI case ${i + 1} -> ${error}`);
+        throw new Error(error);
+      }
       const status = response ? response.status() : 0;
       const finalUrl = page.url();
       assertSameOrigin(origin, finalUrl);
@@ -177,7 +187,7 @@ export async function runLiveVerify() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   runLiveVerify().catch(() => {
-    console.error("Live read-only verification failed. Check the case number and status.");
+    console.error("Live read-only verification failed.");
     process.exit(1);
   });
 }

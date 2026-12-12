@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -65,6 +66,34 @@ test("loadPlaywright resolves playwright from NODE_PATH directories", () => {
     fs.writeFileSync(path.join(pkgDir, "index.cjs"), "module.exports = { chromium: { marker: 'ok' } };\n");
     const mod = loadPlaywright(tmp);
     assert.equal(mod.chromium.marker, "ok");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("first navigation timeout reports a case without exposing the request", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cdk-navigation-"));
+  try {
+    const summary = path.join(tmp, "summary.json");
+    fs.mkdirSync(path.join(tmp, "playwright"));
+    fs.writeFileSync(path.join(tmp, "playwright", "index.js"), `
+      const page = { on() {}, async goto(url) {
+        throw Object.assign(new Error(url), { name: "TimeoutError" });
+      }};
+      const context = { addCookies() {}, newPage: async () => page };
+      const browser = { newContext: async () => context, close() {} };
+      module.exports = { chromium: { launch: async () => browser } };
+    `);
+    const run = spawnSync(process.execPath, ["scripts/playwright_readonly_verify.mjs"], {
+      encoding: "utf8",
+      env: { NODE_PATH: tmp, VERIFY_SUMMARY_PATH: summary, VERIFY_BASE_URL: "https://example.test",
+        VERIFY_PAGES_JSON: '[{"path":"/sensitive-path"}]', VERIFY_SESSION_TOKEN: "fixture" },
+    });
+    assert.equal(run.status, 1);
+    const report = fs.readFileSync(summary, "utf8");
+    assert.doesNotMatch(run.stderr + run.stdout + report, /sensitive-path|example\.test|fixture/);
+    assert.match(run.stderr, /case 1.*navigation_timeout/);
+    assert.deepEqual(JSON.parse(report).pages, [{ case_id: 1, error: "navigation_timeout" }]);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
