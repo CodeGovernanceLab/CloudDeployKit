@@ -35,7 +35,7 @@ test("buildSummaryPayload emits sanitized fields without cookies or body text", 
         path: "/v2/",
         final_path: "/",
         status: 200,
-        selector: "#root",
+        selector: "#root", error: "sensitive-path",
         selector_ok: true,
         load_ms: 120,
         console_errors_count: 0,
@@ -71,29 +71,39 @@ test("loadPlaywright resolves playwright from NODE_PATH directories", () => {
   }
 });
 
-test("first navigation timeout reports a case without exposing the request", () => {
+test("navigation and selector timeouts report a case without exposing the request", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cdk-navigation-"));
   try {
     const summary = path.join(tmp, "summary.json");
     fs.mkdirSync(path.join(tmp, "playwright"));
     fs.writeFileSync(path.join(tmp, "playwright", "index.js"), `
-      const page = { on() {}, async goto(url) {
+      const page = { on() {}, off() {}, async goto(url) {
+        if (process.env.MODE === "selector") return { status: () => 200 };
         throw Object.assign(new Error(url), { name: "TimeoutError" });
-      }};
+      }, url: () => "https://example.test/",
+        async waitForSelector(selector) { throw Object.assign(new Error(selector), { name: "TimeoutError" }); }
+      };
       const context = { addCookies() {}, newPage: async () => page };
       const browser = { newContext: async () => context, close() {} };
       module.exports = { chromium: { launch: async () => browser } };
     `);
-    const run = spawnSync(process.execPath, ["scripts/playwright_readonly_verify.mjs"], {
+    const runCase = mode => spawnSync(process.execPath, ["scripts/playwright_readonly_verify.mjs"], {
       encoding: "utf8",
-      env: { NODE_PATH: tmp, VERIFY_SUMMARY_PATH: summary, VERIFY_BASE_URL: "https://example.test",
-        VERIFY_PAGES_JSON: '[{"path":"/sensitive-path"}]', VERIFY_SESSION_TOKEN: "fixture" },
+      env: { MODE: mode, NODE_PATH: tmp, VERIFY_SUMMARY_PATH: summary, VERIFY_BASE_URL: "https://example.test",
+        VERIFY_PAGES_JSON: '[{"path":"/sensitive-path","selector":"#private-selector"}]', VERIFY_SESSION_TOKEN: "fixture" },
     });
+    const run = runCase("navigation");
     assert.equal(run.status, 1);
     const report = fs.readFileSync(summary, "utf8");
     assert.doesNotMatch(run.stderr + run.stdout + report, /sensitive-path|example\.test|fixture/);
     assert.match(run.stderr, /case 1.*navigation_timeout/);
     assert.deepEqual(JSON.parse(report).pages, [{ case_id: 1, error: "navigation_timeout" }]);
+    const selector = runCase("selector");
+    assert.equal(selector.status, 1);
+    const failure = fs.readFileSync(summary, "utf8");
+    assert.doesNotMatch(selector.stderr + selector.stdout + failure, /private-selector|sensitive-path|example\.test|fixture/);
+    assert.match(selector.stderr, /case 1.*selector_timeout/);
+    assert.deepEqual(JSON.parse(failure).pages, [{ case_id: 1, status: 200, error: "selector_timeout" }]);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

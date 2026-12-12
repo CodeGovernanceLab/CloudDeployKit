@@ -39,6 +39,11 @@ export function assertSameOrigin(origin, finalUrl) {
   }
 }
 
+const caseErrors = new Set([
+  "navigation_timeout", "navigation_failed", "origin_failed", "http_status", "login_redirect",
+  "selector_failed", "selector_timeout", "screenshot_failed", "page_errors",
+]);
+
 export function buildSummaryPayload({ writeGuard, results, passed }) {
   return {
     write_guard: writeGuard && {
@@ -46,8 +51,7 @@ export function buildSummaryPayload({ writeGuard, results, passed }) {
     },
     pages: results.map((result, index) => ({
       case_id: index + 1,
-      ...(result.error === "navigation_timeout" || result.error === "navigation_failed"
-        ? { error: result.error } : {}),
+      ...(caseErrors.has(result.error) ? { error: result.error } : {}),
       status: result.status,
       selector_ok: result.selector_ok,
       load_ms: result.load_ms,
@@ -130,45 +134,51 @@ export async function runLiveVerify() {
       page.on("console", onConsole);
 
       const started = Date.now();
-      let response;
+      const result = {};
+      results.push(result);
+      let error = "navigation_failed";
       try {
-        response = await page.goto(url, { waitUntil: "networkidle", timeout: 30000 });
+        const response = await page.goto(url, { waitUntil: "networkidle", timeout: 30000 });
+        result.status = response ? response.status() : 0;
+        error = "origin_failed";
+        const finalUrl = page.url();
+        assertSameOrigin(origin, finalUrl);
+        console.log(`Live UI case ${i + 1} -> HTTP ${result.status}`);
+        if (result.status < 200 || result.status >= 400) {
+          error = "http_status";
+          throw new Error(error);
+        }
+        if (rejectLoginRedirect && isUnexpectedLoginRedirect(rel, finalUrl)) {
+          error = "login_redirect";
+          throw new Error(error);
+        }
+        if (spec.selector) {
+          error = "selector_failed";
+          await page.waitForSelector(String(spec.selector), { timeout: 15000 });
+        }
+        result.selector_ok = true;
+        error = "origin_failed";
+        assertSameOrigin(origin, page.url());
+        if (screenshotDir) {
+          error = "screenshot_failed";
+          await page.screenshot({ path: path.join(screenshotDir, `case-${i + 1}.png`) });
+        }
+        result.load_ms = Date.now() - started;
+        result.console_errors_count = consoleErrors;
+        result.page_errors_count = pageErrors;
+        if (pageErrors || consoleErrors) {
+          error = "page_errors";
+          throw new Error(error);
+        }
       } catch (err) {
-        const error = err?.name === "TimeoutError" ? "navigation_timeout" : "navigation_failed";
-        results.push({ error });
+        if (err?.name === "TimeoutError" && error === "navigation_failed") error = "navigation_timeout";
+        if (err?.name === "TimeoutError" && error === "selector_failed") error = "selector_timeout";
+        result.error = error;
         console.error(`Live UI case ${i + 1} -> ${error}`);
         throw new Error(error);
-      }
-      const status = response ? response.status() : 0;
-      const finalUrl = page.url();
-      assertSameOrigin(origin, finalUrl);
-      console.log(`Live UI case ${i + 1} -> HTTP ${status}`);
-      if (status < 200 || status >= 400) {
-        throw new Error("Unexpected HTTP status");
-      }
-      if (rejectLoginRedirect && isUnexpectedLoginRedirect(rel, finalUrl)) {
-        throw new Error("Unexpected login redirect");
-      }
-      if (spec.selector) {
-        await page.waitForSelector(String(spec.selector), { timeout: 15000 });
-      }
-      assertSameOrigin(origin, page.url());
-      if (screenshotDir) {
-        await page.screenshot({ path: path.join(screenshotDir, `case-${i + 1}.png`) });
-      }
-      page.off("pageerror", onPageError);
-      page.off("console", onConsole);
-
-      results.push({
-        status,
-        selector_ok: true,
-        load_ms: Date.now() - started,
-        console_errors_count: consoleErrors,
-        page_errors_count: pageErrors,
-      });
-
-      if (pageErrors || consoleErrors) {
-        throw new Error("Page or console error");
+      } finally {
+        page.off("pageerror", onPageError);
+        page.off("console", onConsole);
       }
     }
     passed = true;
