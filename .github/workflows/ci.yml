@@ -24,6 +24,9 @@ jobs:
       - name: Run helper unit tests
         run: python -m unittest discover -s tests -v
 
+      - name: Test browser verifier helpers
+        run: node --test tests/test_playwright_readonly_verify.mjs
+
       - name: Validate workflow syntax with actionlint
         run: |
           set -euo pipefail

@@ -8,7 +8,7 @@ import {
   buildSummaryPayload,
   isUnexpectedLoginRedirect,
   loadPlaywright,
-  sanitizePathName,
+  assertSameOrigin,
 } from "../scripts/playwright_readonly_verify.mjs";
 
 test("isUnexpectedLoginRedirect flags /login and /auth redirects on non-login paths", () => {
@@ -18,9 +18,11 @@ test("isUnexpectedLoginRedirect flags /login and /auth redirects on non-login pa
   assert.equal(isUnexpectedLoginRedirect("/login", "https://example.workers.dev/login"), false);
 });
 
-test("sanitizePathName produces clean filename fragments", () => {
-  assert.equal(sanitizePathName("/"), "home");
-  assert.equal(sanitizePathName("/v2/desk?tab=overview"), "v2_desk_tab_overview");
+test("rejects a login bounce to another origin before accepting a page", () => {
+  const origin = new URL("https://example.test");
+  assert.doesNotThrow(() => assertSameOrigin(origin, "https://example.test/home"));
+  assert.throws(() => assertSameOrigin(origin, "https://login.example.test/home"));
+  assert.throws(() => assertSameOrigin(origin, "http://example.test/"));
 });
 
 test("buildSummaryPayload emits sanitized fields without cookies or body text", () => {
@@ -45,6 +47,12 @@ test("buildSummaryPayload emits sanitized fields without cookies or body text", 
   assert.equal(payload.passed, true);
   assert.equal(payload.write_guard.ok, true);
   assert.equal(payload.pages.length, 1);
+  assert.deepEqual(payload.write_guard, { status: 403, expected: 403, ok: true });
+  assert.deepEqual(payload.pages, [{
+    case_id: 1, status: 200, selector_ok: true, load_ms: 120,
+    console_errors_count: 0, page_errors_count: 0,
+  }]);
+  assert.equal("base_url" in payload, false);
   assert.equal(text.includes("__readonly_verify"), false);
 });
 

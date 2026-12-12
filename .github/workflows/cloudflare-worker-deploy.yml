@@ -106,7 +106,9 @@ on:
       CLOUDFLARE_ACCOUNT_ID:
         required: true
       CLOUDFLARE_API_TOKEN:
-        required: true
+        required: false
+      CLOUDFLARE_READ_TOKEN:
+        required: false
       CLOUDFLARE_WRANGLER_CONFIG:
         required: false
 
@@ -210,7 +212,6 @@ jobs:
         working-directory: ${{ inputs.working_directory }}
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_WRANGLER_CONFIG: ${{ secrets.CLOUDFLARE_WRANGLER_CONFIG }}
           CONFIG_FILE: ${{ inputs.config_file }}
           MATERIALIZE_CONFIG: ${{ inputs.materialize_config }}
@@ -219,10 +220,6 @@ jobs:
           set -euo pipefail
           if [[ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
             echo "Missing secret CLOUDFLARE_ACCOUNT_ID" >&2
-            exit 1
-          fi
-          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
-            echo "Missing secret CLOUDFLARE_API_TOKEN" >&2
             exit 1
           fi
           if [[ "$MATERIALIZE_CONFIG" == "true" ]]; then
@@ -243,7 +240,6 @@ jobs:
         working-directory: ${{ inputs.working_directory }}
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           RUNTIME: ${{ inputs.runtime }}
           CONFIG_FILE: ${{ inputs.config_file }}
           WRANGLER_SEND_METRICS: "false"
@@ -265,10 +261,15 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           RUNTIME: ${{ inputs.runtime }}
           CONFIG_FILE: ${{ inputs.config_file }}
+          HAS_SEPARATE_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN != '' && secrets.CLOUDFLARE_READ_TOKEN != secrets.CLOUDFLARE_API_TOKEN }}
           DEPLOY_COMMAND: ${{ inputs.deploy_command }}
           WRANGLER_SEND_METRICS: "false"
         run: |
           set -euo pipefail
+          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" || "$HAS_SEPARATE_READ_TOKEN" != "true" ]]; then
+            echo "Deployment requires separate Cloudflare deploy and read-only tokens." >&2
+            exit 1
+          fi
           if [[ "$RUNTIME" == "provenance-script" ]]; then
             bash -lc "$DEPLOY_COMMAND"
           elif [[ "$RUNTIME" == "python-pywrangler" ]]; then
@@ -288,17 +289,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Post-deploy readback and HTTP verification
+      - name: Post-deploy readback with a read-only token
         if: ${{ !inputs.dry_run }}
         working-directory: ${{ inputs.working_directory }}
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          RUNTIME: ${{ inputs.runtime }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
           CONFIG_FILE: ${{ inputs.config_file }}
-          WORKER_BASE_URL: ${{ inputs.worker_base_url }}
-          CONFIG_URL_VAR: ${{ inputs.config_url_var }}
-          PROBES_JSON: ${{ inputs.probes_json }}
           WRANGLER_SEND_METRICS: "false"
         run: |
           set -euo pipefail
@@ -334,6 +331,17 @@ jobs:
             console.log("Live readback:", JSON.stringify(summary, null, 2));
           ' "$version_json"
 
+      - name: Verify HTTP probes without Cloudflare tokens
+        if: ${{ !inputs.dry_run }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CONFIG_FILE: ${{ inputs.config_file }}
+          WORKER_BASE_URL: ${{ inputs.worker_base_url }}
+          CONFIG_URL_VAR: ${{ inputs.config_url_var }}
+          PROBES_JSON: ${{ inputs.probes_json }}
+        run: |
+          set -euo pipefail
           base_url="${WORKER_BASE_URL:-}"
           if [[ -z "$base_url" && -n "${CONFIG_URL_VAR:-}" ]]; then
             base_url="$(python3 "$RUNNER_TEMP/cloud-deploy-kit/scripts/validate_wrangler_config.py" \
