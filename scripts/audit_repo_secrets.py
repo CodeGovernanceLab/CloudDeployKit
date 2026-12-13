@@ -14,7 +14,16 @@ FORBIDDEN_PUBLIC_REPO_PATTERNS = (
     re.compile(r"^(GCP_SA_KEY|GOOGLE_CREDENTIALS|GOOGLE_APPLICATION_CREDENTIALS)$"),
     re.compile(r"^(AZURE_CREDENTIALS|AZURE_CLIENT_SECRET)$"),
     re.compile(r"^(OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY)$"),
+    re.compile(r"(?:^|_)(?:WIF_PROVIDER|WORKLOAD_IDENTITY_PROVIDER)$"),
+    re.compile(r"_APP_PRIVATE_KEY$"),
 )
+
+FORBIDDEN_SECRET_ALIASES = frozenset({
+    "TG_TOKEN",
+    "CLAUDE_KEY",
+    "GPT_TOKEN",
+    "AI_API_KEY",
+})
 
 
 def find_public_repo_secret_drift(repo: str, is_private: bool, repo_secret_names: list[str]) -> list[str]:
@@ -28,7 +37,24 @@ def find_public_repo_secret_drift(repo: str, is_private: bool, repo_secret_names
     return violations
 
 
-def fetch_repo_audit_data(repo: str) -> tuple[bool, list[str]]:
+def find_secret_naming_and_collision_drift(
+    repo: str,
+    repo_secret_names: list[str],
+    repo_var_names: list[str] | None = None,
+) -> list[str]:
+    """Return non-standard secret aliases and secret/variable name collisions."""
+    violations: list[str] = []
+    secret_set = set(repo_secret_names)
+    for name in sorted(secret_set):
+        if name in FORBIDDEN_SECRET_ALIASES:
+            violations.append(f"{repo}: non-standard secret alias '{name}' must use canonical naming")
+    var_set = set(repo_var_names or [])
+    for dup in sorted(secret_set & var_set):
+        violations.append(f"{repo}: '{dup}' exists in both Secrets and plaintext Variables")
+    return violations
+
+
+def fetch_repo_audit_data(repo: str) -> tuple[bool, list[str], list[str]]:
     meta = subprocess.run(
         ["gh", "api", f"repos/{repo}", "--jq", ".private"],
         capture_output=True,
@@ -43,7 +69,14 @@ def fetch_repo_audit_data(repo: str) -> tuple[bool, list[str]]:
         check=True,
     )
     names = [item["name"] for item in json.loads(sec.stdout or "[]")]
-    return is_private, names
+    var_proc = subprocess.run(
+        ["gh", "variable", "list", "-R", repo, "--json", "name"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    var_names = [item["name"] for item in json.loads(var_proc.stdout or "[]")] if var_proc.returncode == 0 else []
+    return is_private, names, var_names
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -58,9 +91,12 @@ def main(argv: list[str] | None = None) -> int:
 
     all_violations: list[str] = []
     for repo in repos:
-        is_private, names = fetch_repo_audit_data(repo)
-        violations = find_public_repo_secret_drift(repo, is_private, names)
-        status = "PRIVATE (skipped repo-scope check)" if is_private else ("DRIFT" if violations else "OK")
+        is_private, names, var_names = fetch_repo_audit_data(repo)
+        violations = [
+            *find_public_repo_secret_drift(repo, is_private, names),
+            *find_secret_naming_and_collision_drift(repo, names, var_names),
+        ]
+        status = "DRIFT" if violations else ("PRIVATE (OK)" if is_private else "OK")
         print(f"[{status}] {repo}")
         all_violations.extend(violations)
 
