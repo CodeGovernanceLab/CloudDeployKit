@@ -35,6 +35,16 @@ Format: `<domain>-<app>-<component>[-<env>]` (lowercase ASCII, digits, hyphens o
 - Unattended-operation policy: do NOT store high-privilege org admin keys in CI solely for auto-rotation, and do NOT impose manual 90-day rotation chores. Rely on single-account/project isolation, restricted scopes, and hard spend caps; rotate manually only on incident or scope change.
 - For **Gemini**, prefer Vertex AI via WIF OIDC / Runtime SA (zero API key), or use `.github/workflows/gemini-apikey-rotate.yml` for fully unattended WIF OIDC dual-key rotation of `generativelanguage.googleapis.com`-restricted API keys.
 
+### AI Provider Keys: Centralize vs. Separate Matrix
+- **Centralize (avoid multi-copy sprawl)** within the **same trust domain**:
+  - Route routine text/structured-output business repositories through that domain's unified AI gateway (`PersonalAIService` for personal/govops workloads; `QuantAIService` for quant workloads). Business repos hold only per-project caller tokens, never upstream provider API keys.
+  - When synchronous latency or payload size (e.g., >3 MiB multimodal contact sheets) prevents async gateway routing within one GitHub organization, store one Org Secret with `visibility: selected` limited strictly to repositories that actually reference it.
+- **Separate (never merge across boundaries)**:
+  - **Cross-domain**: never share upstream provider keys across independent trust domains (`QuantStrategyLab` vs. `Pigbibi`/`PigbibiGovOps` vs. `CodeGovernanceLab`).
+  - **Privilege tier**: keep billing/usage audit keys (e.g., monthly ops read/admin keys) separate from online inference keys, and keep autonomous code-fixing keys (`ai-fixer`, `builder-autofix`) separate from online AI gateway keys so each can be revoked independently.
+  - **Caller identity**: issue one isolated project/caller token per business repository on the gateway (never reuse one caller token across unrelated repos).
+  - **Canonical names**: use provider-explicit names (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENCODE_API_KEY`); forbid generic aliases such as `AI_API_KEY`.
+
 ### Google Cloud (GCP)
 - **Zero long-lived Service Account JSON keys**. Authenticate via Workload Identity Federation (OIDC) with an `attribute_condition` pinned to both `assertion.repository` and `assertion.ref == 'refs/heads/main'`.
 - Separate **Deployer SA** (`roles/run.developer` + `roles/artifactregistry.writer` + `roles/iam.serviceAccountUser` on the runtime SA) from **Runtime SA** (resource-level bindings only; never use the default `-compute@developer.gserviceaccount.com` SA).
