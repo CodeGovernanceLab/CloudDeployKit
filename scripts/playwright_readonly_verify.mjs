@@ -71,16 +71,75 @@ export function resolveWaitUntil(spec = {}) {
   return value;
 }
 
+const PRESERVED_ISO_KEYS = new Set(["newest_data_timestamp", "checked_at"]);
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+
 export function redactText(raw) {
   let text = String(raw || "");
+  text = text.replace(/https?:\/\/[^/\s@]+@/gi, "https://[REDACTED_CREDS]@");
   text = text.replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]");
-  text = text.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_JWT]");
+  text = text.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?\b/g, "[REDACTED_TOKEN]");
   text = text.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[REDACTED_EMAIL]");
   text = text.replace(/([?&](?:token|key|secret|sig|auth|session|account|acct|acctd)=)[^&\s]+/gi, "$1[REDACTED]");
   text = text.replace(/(?:[$¥€£]|(?:USD|HKD|CNY|RMB|EUR|GBP)\s*)-?\d[\d,]*(?:\.\d+)?/gi, "[REDACTED_AMOUNT]");
   text = text.replace(/\b(?:DU|DF|U|F|ACCT[-_]?)\d{5,}\b/gi, "[REDACTED_ACCOUNT]");
   text = text.replace(/\b\d{7,}\b/g, "[REDACTED_ID]");
   return text.replace(/\s+/g, " ").trim().slice(0, 240);
+}
+
+export function redactReport(value, keyHint = "") {
+  if (value === null || value === undefined) return value;
+  if (typeof value === "number" || typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    if (PRESERVED_ISO_KEYS.has(keyHint) && ISO_TIMESTAMP_RE.test(value)) {
+      return value;
+    }
+    return redactText(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactReport(item, keyHint));
+  }
+  if (typeof value === "object") {
+    const out = {};
+    for (const [key, item] of Object.entries(value)) {
+      out[key] = redactReport(item, key);
+    }
+    return out;
+  }
+  return redactText(String(value));
+}
+
+export function collectVisibleTimeAttributes(elements = []) {
+  const values = [];
+  for (const el of elements || []) {
+    if (!el || !el.visible) continue;
+    const val = el.datetime || el.dataUpdatedAt || el.dataTimestamp || el.dataAsOf || "";
+    if (val) values.push(String(val));
+  }
+  return values;
+}
+
+export function formatFailureMessage({ payload, failures, isPrivateRepo }) {
+  const countsLine = formatRedactedCountsLine(payload);
+  if (!isPrivateRepo) {
+    return `Live read-only UI audit failed: ${countsLine}`;
+  }
+  const safeFailures = (Array.isArray(failures) ? failures : []).map((line) => redactText(line));
+  return `Live read-only UI audit failed (${countsLine}):\n- ${safeFailures.join("\n- ")}`;
+}
+
+export function verifyWriteGuardResponse(writeGuardPath, status, checkedAt = new Date().toISOString()) {
+  const cleanPath = sanitizeUrlPath(writeGuardPath);
+  const code = Number(status || 0);
+  const ok = code === 403;
+  return {
+    path: cleanPath,
+    method: "POST",
+    status: code,
+    expected: 403,
+    ok,
+    checked_at: checkedAt,
+  };
 }
 
 export function sanitizeUrlPath(rawUrl) {
@@ -215,15 +274,22 @@ export function buildSummaryPayload({ baseUrl, writeGuard, results, passed, isPr
     stale_pages: pages.filter((p) => p.freshness && p.freshness.enforced && !p.freshness.ok).length,
     screenshots: pages.reduce((acc, p) => acc + (Array.isArray(p.screenshots) ? p.screenshots.length : 0), 0),
   };
-  return {
+  let safeOrigin = "";
+  try {
+    safeOrigin = isPrivateRepo ? new URL(String(baseUrl || "")).origin : "";
+  } catch {
+    safeOrigin = "";
+  }
+  const rawPayload = {
     schema_version: 2,
-    base_url: sanitizeUrlPath(baseUrl) ? String(baseUrl || "").replace(/\?.*$/, "") : "",
+    base_url: safeOrigin,
     private_artifacts_enabled: Boolean(isPrivateRepo),
     write_guard: writeGuard || null,
     totals,
-    pages,
+    pages: isPrivateRepo ? pages : [],
     passed: Boolean(passed),
   };
+  return redactReport(rawPayload);
 }
 
 export function formatRedactedCountsLine(payload) {
@@ -325,13 +391,17 @@ async function auditSinglePage(page, spec, {
         const rect = el.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0;
       };
-      const timeCandidates = [];
+      const timeElements = [];
       for (const el of document.querySelectorAll("time[datetime], [data-updated-at], [data-timestamp], [data-as-of]")) {
-        const val = el.getAttribute("datetime") || el.getAttribute("data-updated-at") || el.getAttribute("data-timestamp") || el.getAttribute("data-as-of");
-        if (val) timeCandidates.push(val);
+        timeElements.push({
+          visible: isVisible(el),
+          datetime: el.getAttribute("datetime") || "",
+          dataUpdatedAt: el.getAttribute("data-updated-at") || "",
+          dataTimestamp: el.getAttribute("data-timestamp") || "",
+          dataAsOf: el.getAttribute("data-as-of") || "",
+        });
       }
       const bodyText = document.body ? document.body.innerText || "" : "";
-      if (bodyText) timeCandidates.push(bodyText.slice(0, 60000));
 
       const sections = [];
       const seen = new Set();
@@ -344,10 +414,12 @@ async function auditSinglePage(page, spec, {
         sections.push({ tag: el.tagName.toLowerCase(), label, text });
         if (sections.length >= 40) break;
       }
-      return { timeCandidates, sections };
+      return { timeElements, bodyText: bodyText.slice(0, 60000), sections };
     });
 
-    const tsInfo = extractNewestDataTimestamp(domAudit.timeCandidates);
+    const timeCandidates = collectVisibleTimeAttributes(domAudit.timeElements);
+    if (domAudit.bodyText) timeCandidates.push(domAudit.bodyText);
+    const tsInfo = extractNewestDataTimestamp(timeCandidates);
     newestDataTimestamp = tsInfo.newest_data_timestamp;
     dataAgeHours = tsInfo.data_age_hours;
     const maxAge = spec.max_data_age_hours ?? spec.maxDataAgeHours ?? defaultMaxDataAgeHours;
@@ -416,6 +488,9 @@ export async function runLiveVerify() {
   if (!cookieValue) {
     throw new Error("Missing VERIFY_SESSION_TOKEN");
   }
+  if (!writeGuardPath || !writeGuardPath.startsWith("/")) {
+    throw new Error("VERIFY_WRITE_GUARD_PATH is required and must start with '/'");
+  }
 
   const origin = new URL(baseUrl);
   const pages = JSON.parse(pagesJson);
@@ -427,6 +502,7 @@ export async function runLiveVerify() {
   const results = [];
   let writeGuard = null;
   let passed = false;
+  let finalPayload = null;
   const failures = [];
   try {
     const context = await browser.newContext({ viewport: { width: DESKTOP_VIEWPORT.width, height: DESKTOP_VIEWPORT.height } });
@@ -442,57 +518,67 @@ export async function runLiveVerify() {
       },
     ]);
 
-    if (writeGuardPath) {
-      const target = `${baseUrl}${writeGuardPath.startsWith("/") ? writeGuardPath : "/" + writeGuardPath}`;
-      const res = await context.request.post(target, { data: {} });
-      writeGuard = { path: writeGuardPath, status: res.status(), expected: 403, ok: res.status() === 403 };
-      console.log(`Write-guard POST ${writeGuardPath} -> ${res.status()} (expected 403)`);
-      if (!writeGuard.ok) {
-        failures.push(`Write guard failed on ${writeGuardPath}: HTTP ${res.status()} != 403`);
-      }
+    const guardTarget = `${baseUrl}${writeGuardPath}`;
+    let guardStatus = 0;
+    try {
+      const res = await context.request.post(guardTarget, { data: {} });
+      guardStatus = res.status();
+    } catch {
+      guardStatus = 0;
     }
-
-    if (screenshotDir) {
-      fs.mkdirSync(screenshotDir, { recursive: true });
+    writeGuard = verifyWriteGuardResponse(writeGuardPath, guardStatus);
+    if (isPrivateRepo) {
+      console.log(`Write-guard POST ${writeGuard.path} -> ${writeGuard.status} (expected 403)`);
     }
+    if (!writeGuard.ok) {
+      failures.push(`Write guard failed on ${writeGuard.path}: HTTP ${writeGuard.status} != 403`);
+      passed = false;
+    } else {
+      if (screenshotDir) {
+        fs.mkdirSync(screenshotDir, { recursive: true });
+      }
 
-    const viewports = resolveViewports(captureMobile);
-    const page = await context.newPage();
-    for (let i = 0; i < pages.length; i += 1) {
-      const spec = pages[i];
-      const item = await auditSinglePage(page, spec, {
-        baseUrl,
-        index: i,
-        screenshotDir,
-        rejectLoginRedirect,
-        defaultMaxDataAgeHours,
-        viewports,
-      });
-      results.push(item);
-      console.log(
-        `Live UI ${item.path} -> HTTP ${item.status} (console_err=${item.console_errors_count}, ` +
-        `page_err=${item.page_errors_count}, failed_req=${item.failed_requests_count}, ` +
-        `empty_placeholder=${item.empty_or_placeholder_count}, newest_ts=${item.newest_data_timestamp || "none"})`,
-      );
-      if (item.route_error) failures.push(`${item.path}: ${item.route_error}`);
-      if (item.console_errors_count > 0 || item.page_errors_count > 0) {
-        failures.push(`${item.path}: ${item.console_errors_count} console error(s), ${item.page_errors_count} page error(s)`);
+      const viewports = resolveViewports(captureMobile);
+      const page = await context.newPage();
+      for (let i = 0; i < pages.length; i += 1) {
+        const spec = pages[i];
+        const item = await auditSinglePage(page, spec, {
+          baseUrl,
+          index: i,
+          screenshotDir,
+          rejectLoginRedirect,
+          defaultMaxDataAgeHours,
+          viewports,
+        });
+        results.push(item);
+        if (isPrivateRepo) {
+          console.log(
+            `Live UI ${sanitizeUrlPath(item.path)} -> HTTP ${item.status} (console_err=${item.console_errors_count}, ` +
+            `page_err=${item.page_errors_count}, failed_req=${item.failed_requests_count}, ` +
+            `empty_placeholder=${item.empty_or_placeholder_count}, newest_ts=${item.newest_data_timestamp || "none"})`,
+          );
+        }
+        const safePath = sanitizeUrlPath(item.path);
+        if (item.route_error) failures.push(`${safePath}: ${redactText(item.route_error)}`);
+        if (item.console_errors_count > 0 || item.page_errors_count > 0) {
+          failures.push(`${safePath}: ${item.console_errors_count} console error(s), ${item.page_errors_count} page error(s)`);
+        }
+        if (failOnFailedRequests && item.failed_requests_count > 0) {
+          failures.push(`${safePath}: ${item.failed_requests_count} failed request(s)`);
+        }
+        if (failOnEmptySections && item.empty_or_placeholder_count > 0) {
+          failures.push(`${safePath}: ${item.empty_or_placeholder_count} empty/placeholder section(s)`);
+        }
+        if (item.freshness && item.freshness.enforced && !item.freshness.ok) {
+          failures.push(`${safePath}: freshness check failed (${item.freshness.reason})`);
+        }
       }
-      if (failOnFailedRequests && item.failed_requests_count > 0) {
-        failures.push(`${item.path}: ${item.failed_requests_count} failed request(s)`);
-      }
-      if (failOnEmptySections && item.empty_or_placeholder_count > 0) {
-        failures.push(`${item.path}: ${item.empty_or_placeholder_count} empty/placeholder section(s)`);
-      }
-      if (item.freshness && item.freshness.enforced && !item.freshness.ok) {
-        failures.push(`${item.path}: freshness check failed (${item.freshness.reason})`);
-      }
+
+      passed = failures.length === 0;
     }
-
-    passed = failures.length === 0;
   } finally {
-    const payload = buildSummaryPayload({ baseUrl, writeGuard, results, passed, isPrivateRepo });
-    const countsLine = formatRedactedCountsLine(payload);
+    finalPayload = buildSummaryPayload({ baseUrl, writeGuard, results, passed, isPrivateRepo });
+    const countsLine = formatRedactedCountsLine(finalPayload);
     console.log(`Audit summary: ${countsLine}`);
     const stepSummary = process.env.GITHUB_STEP_SUMMARY;
     if (stepSummary) {
@@ -500,19 +586,19 @@ export async function runLiveVerify() {
     }
     if (summaryPath) {
       fs.mkdirSync(path.dirname(summaryPath), { recursive: true });
-      fs.writeFileSync(summaryPath, JSON.stringify(payload, null, 2) + "\n");
+      fs.writeFileSync(summaryPath, JSON.stringify(finalPayload, null, 2) + "\n");
     }
     await browser.close();
   }
 
   if (!passed) {
-    throw new Error(`Live read-only UI audit failed:\n- ${failures.join("\n- ")}`);
+    throw new Error(formatFailureMessage({ payload: finalPayload, failures, isPrivateRepo }));
   }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   runLiveVerify().catch((err) => {
-    console.error(err?.stack || String(err));
+    console.error(redactText(err?.message || String(err)));
     process.exit(1);
   });
 }

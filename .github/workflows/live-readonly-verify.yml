@@ -27,10 +27,9 @@ on:
         required: false
         default: '[{"path":"/"}]'
       write_guard_path:
-        description: Optional POST endpoint to confirm the read-only session is rejected with HTTP 403
+        description: Mandatory POST endpoint to confirm the read-only session is rejected with HTTP 403 before auditing pages
         type: string
-        required: false
-        default: ""
+        required: true
       ttl_seconds:
         description: Ephemeral token lifetime in seconds (30-300)
         type: number
@@ -87,10 +86,11 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Validate pinned CloudDeployKit commit SHA and TTL
+      - name: Validate pinned CloudDeployKit commit SHA, TTL, and write guard
         env:
           KIT_REF: ${{ inputs.kit_ref }}
           TTL_SECONDS: ${{ inputs.ttl_seconds }}
+          WRITE_GUARD_PATH: ${{ inputs.write_guard_path }}
         run: |
           set -euo pipefail
           if [[ ! "$KIT_REF" =~ ^[0-9a-f]{40}$ ]]; then
@@ -99,6 +99,10 @@ jobs:
           fi
           if [[ ! "$TTL_SECONDS" =~ ^[0-9]+$ ]] || (( TTL_SECONDS < 30 || TTL_SECONDS > 300 )); then
             echo "ERROR: ttl_seconds must be an integer between 30 and 300 (got '$TTL_SECONDS')." >&2
+            exit 1
+          fi
+          if [[ -z "$WRITE_GUARD_PATH" || "$WRITE_GUARD_PATH" != /* ]]; then
+            echo "ERROR: write_guard_path is required and must start with '/'." >&2
             exit 1
           fi
 

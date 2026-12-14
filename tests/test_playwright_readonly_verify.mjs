@@ -8,17 +8,22 @@ import {
   DESKTOP_VIEWPORT,
   MOBILE_VIEWPORT,
   buildSummaryPayload,
+  collectVisibleTimeAttributes,
   detectEmptyOrPlaceholderSections,
   evaluateFreshness,
   extractNewestDataTimestamp,
+  formatFailureMessage,
   formatRedactedCountsLine,
   isUnexpectedLoginRedirect,
   loadPlaywright,
+  redactReport,
   redactText,
   resolveViewports,
   resolveWaitUntil,
+  runLiveVerify,
   sanitizePathName,
   sanitizeUrlPath,
+  verifyWriteGuardResponse,
 } from "../scripts/playwright_readonly_verify.mjs";
 
 test("isUnexpectedLoginRedirect flags /login and /auth redirects on non-login paths", () => {
@@ -50,6 +55,7 @@ test("buildSummaryPayload emits sanitized fields without cookies or body text", 
       },
     ],
     passed: true,
+    isPrivateRepo: true,
   });
   const text = JSON.stringify(payload);
   assert.equal(payload.passed, true);
@@ -151,4 +157,122 @@ test("resolveViewports and formatRedactedCountsLine emit desktop+mobile and reda
   assert.match(line, /result=FAIL/);
   assert.match(line, /failed_requests=1/);
   assert.match(line, /stale_pages=1/);
+});
+
+test("redactReport recursively scrubs entire JSON payload while preserving ISO timestamps", () => {
+  const payload = buildSummaryPayload({
+    baseUrl: "https://console.example.com/v2/?token=secret123",
+    writeGuard: verifyWriteGuardResponse("/api/ux1/draft?acct=DU9876543", 403, "2026-12-14T18:00:00.000Z"),
+    results: [
+      {
+        path: "/v2/?acct=DU9876543",
+        final_path: "/v2/",
+        status: 200,
+        route_error: "Bad token eyJhbGciOiJIUzI1NiJ9.signaturePart12345 for alice@example.com $99,100.00",
+        console_errors_count: 1,
+        console_errors: ["Account DU9876543 failed"],
+        page_errors_count: 0,
+        failed_requests_count: 0,
+        empty_or_placeholder_count: 0,
+        newest_data_timestamp: "2026-12-14T17:30:00.000Z",
+      },
+    ],
+    passed: false,
+    isPrivateRepo: true,
+  });
+  const serialized = JSON.stringify(payload);
+  assert.equal(payload.base_url, "https://console.example.com");
+  assert.equal(payload.write_guard.checked_at, "2026-12-14T18:00:00.000Z");
+  assert.equal(payload.pages[0].newest_data_timestamp, "2026-12-14T17:30:00.000Z");
+  assert.equal(serialized.includes("DU9876543"), false);
+  assert.equal(serialized.includes("signaturePart12345"), false);
+  assert.equal(serialized.includes("alice@example.com"), false);
+  assert.equal(serialized.includes("99,100.00"), false);
+  assert.equal(serialized.includes("secret123"), false);
+  assert.equal(redactReport({ nested: [{ msg: "Bearer superSecret999" }] }).nested[0].msg, "Bearer [REDACTED]");
+});
+
+test("public caller hides page details and logs redacted counts only", () => {
+  const payload = buildSummaryPayload({
+    baseUrl: "https://private-console.example.com",
+    writeGuard: verifyWriteGuardResponse("/api/internal/mutate", 200, "2026-12-14T18:00:00.000Z"),
+    results: [{ path: "/v2/?drawer=acct", status: 200 }],
+    passed: false,
+    isPrivateRepo: false,
+  });
+  assert.equal(payload.base_url, "");
+  assert.deepEqual(payload.pages, []);
+  const msg = formatFailureMessage({
+    payload,
+    failures: ["/v2/?drawer=acct: Account DU1234567 error"],
+    isPrivateRepo: false,
+  });
+  assert.match(msg, /result=FAIL/);
+  assert.equal(msg.includes("/v2/"), false);
+  assert.equal(msg.includes("DU1234567"), false);
+});
+
+test("collectVisibleTimeAttributes ignores hidden timestamps so stale visible data is not masked", () => {
+  const visibleOnly = collectVisibleTimeAttributes([
+    { visible: false, datetime: "2026-12-14T17:59:00Z" },
+    { visible: false, dataUpdatedAt: "2026-12-14T17:58:00Z" },
+    { visible: true, datetime: "2026-12-10T12:00:00Z" },
+  ]);
+  assert.deepEqual(visibleOnly, ["2026-12-10T12:00:00Z"]);
+  const nowMs = Date.parse("2026-12-14T18:00:00Z");
+  const ts = extractNewestDataTimestamp(visibleOnly, nowMs);
+  assert.equal(evaluateFreshness(ts.newest_data_timestamp, 24, nowMs).ok, false);
+});
+
+test("runLiveVerify requires write_guard_path and aborts before page visits on non-403", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cdk-wg-"));
+  const oldEnv = { ...process.env };
+  try {
+    const pkgDir = path.join(tmp, "playwright");
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(path.join(pkgDir, "package.json"), JSON.stringify({ name: "playwright", main: "index.cjs" }));
+    fs.writeFileSync(
+      path.join(pkgDir, "index.cjs"),
+      `let pageVisited = false;
+      module.exports = {
+        __state: { get pageVisited() { return pageVisited; } },
+        chromium: {
+          async launch() {
+            return {
+              async newContext() {
+                return {
+                  async addCookies() {},
+                  request: { async post() { return { status: () => 200 }; } },
+                  async newPage() {
+                    pageVisited = true;
+                    throw new Error("should not open page after write-guard failure");
+                  },
+                };
+              },
+              async close() {},
+            };
+          },
+        },
+      };`,
+    );
+
+    process.env.NODE_PATH = tmp;
+    process.env.VERIFY_BASE_URL = "https://example.workers.dev";
+    process.env.VERIFY_SESSION_TOKEN = "eyJ0ZXN0IjoxfQ.dGVzdHNpZ25hdHVyZQ";
+    process.env.VERIFY_PAGES_JSON = '[{"path":"/v2/"}]';
+    process.env.VERIFY_WRITE_GUARD_PATH = "";
+    process.env.VERIFY_IS_PRIVATE_REPO = "false";
+
+    await assert.rejects(() => runLiveVerify(), /VERIFY_WRITE_GUARD_PATH is required/);
+
+    process.env.VERIFY_WRITE_GUARD_PATH = "/api/ux1/draft";
+    await assert.rejects(() => runLiveVerify(), /result=FAIL.*write_guard=200\(ok=false\)/);
+    assert.equal(loadPlaywright(tmp).__state.pageVisited, false);
+  } finally {
+    for (const k of Object.keys(process.env)) {
+      if (!(k in oldEnv)) delete process.env[k];
+    }
+    Object.assign(process.env, oldEnv);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
