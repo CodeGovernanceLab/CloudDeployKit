@@ -8,6 +8,7 @@ import {
   buildSummaryPayload,
   isUnexpectedLoginRedirect,
   loadPlaywright,
+  resolveWaitUntil,
   sanitizePathName,
 } from "../scripts/playwright_readonly_verify.mjs";
 
@@ -60,4 +61,11 @@ test("loadPlaywright resolves playwright from NODE_PATH directories", () => {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("resolveWaitUntil defaults to domcontentloaded and validates explicit overrides", () => {
+  assert.equal(resolveWaitUntil({ path: "/v2/" }), "domcontentloaded");
+  assert.equal(resolveWaitUntil({ path: "/v2/", wait_until: "load" }), "load");
+  assert.equal(resolveWaitUntil({ path: "/v2/", waitUntil: "networkidle" }), "networkidle");
+  assert.throws(() => resolveWaitUntil({ path: "/v2/", wait_until: "invalid" }), /Invalid wait_until/);
 });

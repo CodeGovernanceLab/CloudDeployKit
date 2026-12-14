@@ -39,6 +39,20 @@ export function sanitizePathName(relPath) {
     .replace(/^_+|_+$/g, "") || "home";
 }
 
+const ALLOWED_WAIT_UNTIL = new Set(["load", "domcontentloaded", "networkidle", "commit"]);
+
+export function resolveWaitUntil(spec = {}) {
+  const raw = spec && typeof spec === "object" ? (spec.wait_until ?? spec.waitUntil) : undefined;
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return "domcontentloaded";
+  }
+  const value = String(raw).trim();
+  if (!ALLOWED_WAIT_UNTIL.has(value)) {
+    throw new Error(`Invalid wait_until value: ${value}`);
+  }
+  return value;
+}
+
 export function buildSummaryPayload({ baseUrl, writeGuard, results, passed }) {
   return {
     base_url: String(baseUrl || ""),
@@ -119,7 +133,8 @@ export async function runLiveVerify() {
       page.on("console", onConsole);
 
       const started = Date.now();
-      const response = await page.goto(url, { waitUntil: "networkidle", timeout: 30000 });
+      const waitUntil = resolveWaitUntil(spec);
+      const response = await page.goto(url, { waitUntil, timeout: 30000 });
       const status = response ? response.status() : 0;
       const finalUrl = page.url();
       let finalPath = "";
@@ -139,6 +154,9 @@ export async function runLiveVerify() {
       if (spec.selector) {
         await page.waitForSelector(String(spec.selector), { timeout: 15000 });
         console.log(`  selector ok: ${spec.selector}`);
+      }
+      if (waitUntil !== "networkidle") {
+        await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => {});
       }
       if (screenshotDir) {
         const safeName = sanitizePathName(rel);
