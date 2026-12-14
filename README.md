@@ -40,3 +40,17 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_WRANGLER_CONFIG: ${{ secrets.CLOUDFLARE_WRANGLER_CONFIG }}
 ```
+
+## Live Read-Only UI Audit (`live-readonly-verify.yml`)
+
+Reusable credential-free real-data browser audit using a short-lived HMAC read-only session (`<= 300s` TTL):
+- Checks every route in `pages_json`, verifies the write-guard `POST` returns `403`, and records per-page console errors, page errors, failed network requests, empty/placeholder sections, and newest rendered data timestamp vs `max_data_age_hours`.
+- Captures desktop (`1280x800`) + mobile (`390x844`) full-page screenshots and writes a redacted JSON report (scrubbing account IDs, emails, tokens, and currency amounts).
+- **Private-repo boundary**: screenshots and the JSON report are uploaded as GitHub Actions artifacts **only when the calling repository is private** (`github.event.repository.private == true`). Public callers receive only pass/fail and redacted aggregate counts.
+
+### How to Onboard a New Project (5 Steps)
+1. **Add a target entry** in your organization's private ops repository config file (e.g. `config/live-ui-audit-targets.json`) naming the base URL repository variable, `write_guard_path`, `pages` list (every route + optional per-page `max_data_age_hours`), and default freshness limit.
+2. **Create a protected environment** (or repository secret on GitHub Free private repos) holding only that target's `VERIFY_SESSION_SECRET` (set manually by the Owner; never echoed or committed) and set the target's base URL variable.
+3. **Add a thin `workflow_dispatch`-only caller workflow** in the private ops repo pinned to a full 40-char `CodeGovernanceLab/CloudDeployKit` commit SHA (`uses:` + `kit_ref:`), with `permissions: contents: read`, `ttl_seconds <= 300`, and `upload_screenshots: true`.
+4. **Allowlist the workflow** in `.github/governance/autoland.json` (`ops_dispatch`) so the Coordinator VPS can dispatch audits on demand and download the private artifacts without local credentials.
+5. **Run a baseline audit** via `workflow_dispatch` or `ops_dispatch`, confirm the write-guard `403` and zero runtime/freshness errors, and inspect the private screenshot + JSON report artifacts.

@@ -12,7 +12,7 @@ import os
 import sys
 import time
 
-MAX_TTL_SECONDS = 600
+MAX_TTL_SECONDS = 300
 
 
 def _b64url_encode(data: bytes) -> str:

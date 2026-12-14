@@ -22,22 +22,41 @@ on:
         required: false
         default: "__readonly_verify"
       pages_json:
-        description: JSON array of pages to verify, e.g. [{"path":"/","selector":"main"}]
+        description: JSON array of pages to audit, e.g. [{"path":"/","selector":"main","max_data_age_hours":24}]
         type: string
         required: false
         default: '[{"path":"/"}]'
       write_guard_path:
-        description: Optional POST endpoint to confirm the read-only session is rejected with HTTP 403
+        description: Mandatory POST endpoint to confirm the read-only session is rejected with HTTP 403 before auditing pages
         type: string
-        required: false
-        default: ""
+        required: true
       ttl_seconds:
-        description: Ephemeral token lifetime in seconds (30-600)
+        description: Ephemeral token lifetime in seconds (30-300)
         type: number
         required: false
         default: 300
       upload_screenshots:
-        description: Upload full-page screenshots as artifact (enable ONLY on private repos to avoid leaking private data)
+        description: Upload desktop + mobile full-page screenshots (enforced private repos only)
+        type: boolean
+        required: false
+        default: false
+      capture_mobile:
+        description: Capture mobile viewport (390x844) alongside desktop (1280x800) when screenshots are enabled
+        type: boolean
+        required: false
+        default: true
+      max_data_age_hours:
+        description: Default maximum allowed data age in hours across pages (0 disables global freshness fail)
+        type: number
+        required: false
+        default: 0
+      fail_on_failed_requests:
+        description: Fail audit if any page triggers a failed or HTTP >= 400 network request
+        type: boolean
+        required: false
+        default: true
+      fail_on_empty_sections:
+        description: Fail audit if any visible section is empty or shows placeholder markers
         type: boolean
         required: false
         default: false
@@ -47,7 +66,7 @@ on:
         required: false
         default: true
       upload_summary:
-        description: Upload sanitized JSON summary artifact (metadata counts only; safe for public repos)
+        description: Upload redacted JSON audit report artifact (enforced private repos only; public callers get pass/fail + counts only)
         type: boolean
         required: false
         default: true
@@ -60,20 +79,30 @@ permissions: {}
 jobs:
   verify-live:
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') }}
-    name: Live Read-Only Playwright Verification
+    name: Live Read-Only Playwright Audit
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: ${{ inputs.environment }}
     permissions:
       contents: read
     steps:
-      - name: Validate pinned CloudDeployKit commit SHA
+      - name: Validate pinned CloudDeployKit commit SHA, TTL, and write guard
         env:
           KIT_REF: ${{ inputs.kit_ref }}
+          TTL_SECONDS: ${{ inputs.ttl_seconds }}
+          WRITE_GUARD_PATH: ${{ inputs.write_guard_path }}
         run: |
           set -euo pipefail
           if [[ ! "$KIT_REF" =~ ^[0-9a-f]{40}$ ]]; then
             echo "ERROR: kit_ref must be a full 40-character lowercase hex commit SHA (got '$KIT_REF'). Mutable refs like 'main' are forbidden when VERIFY_SESSION_SECRET is bound." >&2
+            exit 1
+          fi
+          if [[ ! "$TTL_SECONDS" =~ ^[0-9]+$ ]] || (( TTL_SECONDS < 30 || TTL_SECONDS > 300 )); then
+            echo "ERROR: ttl_seconds must be an integer between 30 and 300 (got '$TTL_SECONDS')." >&2
+            exit 1
+          fi
+          if [[ -z "$WRITE_GUARD_PATH" || "$WRITE_GUARD_PATH" != /* ]]; then
+            echo "ERROR: write_guard_path is required and must start with '/'." >&2
             exit 1
           fi
 
@@ -100,7 +129,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/pw-tools" --no-audit --no-fund playwright@1.65.2
           "$RUNNER_TEMP/pw-tools/node_modules/.bin/playwright" install chromium
 
-      - name: Run ephemeral read-only live UI verification
+      - name: Run ephemeral read-only live UI audit
         env:
           VERIFY_SESSION_SECRET: ${{ secrets.VERIFY_SESSION_SECRET }}
           VERIFY_BASE_URL: ${{ inputs.base_url }}
@@ -108,7 +137,12 @@ jobs:
           VERIFY_PAGES_JSON: ${{ inputs.pages_json }}
           VERIFY_WRITE_GUARD_PATH: ${{ inputs.write_guard_path }}
           TTL_SECONDS: ${{ inputs.ttl_seconds }}
+          VERIFY_IS_PRIVATE_REPO: ${{ github.event.repository.private }}
           UPLOAD_SCREENSHOTS: ${{ inputs.upload_screenshots }}
+          VERIFY_CAPTURE_MOBILE: ${{ inputs.capture_mobile }}
+          VERIFY_MAX_DATA_AGE_HOURS: ${{ inputs.max_data_age_hours }}
+          VERIFY_FAIL_ON_FAILED_REQUESTS: ${{ inputs.fail_on_failed_requests }}
+          VERIFY_FAIL_ON_EMPTY_SECTIONS: ${{ inputs.fail_on_empty_sections }}
           VERIFY_REJECT_LOGIN_REDIRECT: ${{ inputs.reject_login_redirect }}
           VERIFY_SUMMARY_PATH: ${{ runner.temp }}/verify-summary.json
           NODE_PATH: ${{ runner.temp }}/pw-tools/node_modules
@@ -118,13 +152,13 @@ jobs:
           unset VERIFY_SESSION_SECRET
           echo "::add-mask::$token"
           export VERIFY_SESSION_TOKEN="$token"
-          if [[ "$UPLOAD_SCREENSHOTS" == "true" ]]; then
+          if [[ "$VERIFY_IS_PRIVATE_REPO" == "true" && "$UPLOAD_SCREENSHOTS" == "true" ]]; then
             export VERIFY_SCREENSHOT_DIR="$RUNNER_TEMP/verify-screenshots"
           fi
           node scripts/playwright_readonly_verify.mjs
 
-      - name: Upload verification summary (sanitized JSON)
-        if: ${{ always() && inputs.upload_summary }}
+      - name: Upload redacted JSON audit report (private repos only)
+        if: ${{ always() && github.event.repository.private == true && inputs.upload_summary }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: live-readonly-verify-summary-${{ github.run_id }}-${{ github.run_attempt }}
@@ -132,8 +166,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Upload verification screenshots (private repos only)
-        if: ${{ always() && inputs.upload_screenshots }}
+      - name: Upload desktop and mobile screenshots (private repos only)
+        if: ${{ always() && github.event.repository.private == true && inputs.upload_screenshots }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: live-readonly-verify-screenshots-${{ github.run_id }}-${{ github.run_attempt }}

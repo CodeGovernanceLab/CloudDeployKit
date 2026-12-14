@@ -26,6 +26,8 @@ class ReadonlySessionTests(unittest.TestCase):
 
     def test_rejects_excessive_ttl(self):
         with self.assertRaisesRegex(ValueError, "ttl_seconds"):
+            issue_readonly_token("test-readonly-secret-key-32-bytes!", ttl_seconds=301)
+        with self.assertRaisesRegex(ValueError, "ttl_seconds"):
             issue_readonly_token("test-readonly-secret-key-32-bytes!", ttl_seconds=3600)
 
     def test_rejects_future_iat(self):
