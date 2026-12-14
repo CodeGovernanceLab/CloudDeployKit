@@ -87,6 +87,13 @@ export function redactText(raw) {
   return text.replace(/\s+/g, " ").trim().slice(0, 240);
 }
 
+export function redactPublicError(raw) {
+  let text = redactText(raw);
+  text = text.replace(/https?:\/\/[^\s"'<>)]+/gi, "[REDACTED_URL]");
+  text = text.replace(/(^|[\s(:="'`])\/[^\s"'<>),;:`]+/g, "$1[REDACTED_PATH]");
+  return text.replace(/\s+/g, " ").trim().slice(0, 240);
+}
+
 export function redactReport(value, keyHint = "") {
   if (value === null || value === undefined) return value;
   if (typeof value === "number" || typeof value === "boolean") return value;
@@ -314,6 +321,7 @@ async function auditSinglePage(page, spec, {
   rejectLoginRedirect,
   defaultMaxDataAgeHours,
   viewports,
+  isPrivateRepo = false,
 }) {
   const rel = String(spec.path || "/");
   const url = `${baseUrl}${rel.startsWith("/") ? rel : "/" + rel}`;
@@ -436,6 +444,10 @@ async function auditSinglePage(page, spec, {
         screenshots.push(filename);
       }
     }
+  } catch (err) {
+    routeError = isPrivateRepo
+      ? `Navigation error: ${redactText(err?.message || String(err))}`
+      : `Navigation error: ${redactPublicError(err?.message || String(err))}`;
   } finally {
     page.off("pageerror", onPageError);
     page.off("console", onConsole);
@@ -492,8 +504,15 @@ export async function runLiveVerify() {
     throw new Error("VERIFY_WRITE_GUARD_PATH is required and must start with '/'");
   }
 
-  const origin = new URL(baseUrl);
-  const pages = JSON.parse(pagesJson);
+  let origin;
+  let pages;
+  try {
+    origin = new URL(baseUrl);
+    pages = JSON.parse(pagesJson);
+  } catch (err) {
+    const rawMsg = err?.message || String(err);
+    throw new Error(isPrivateRepo ? redactText(rawMsg) : redactPublicError(rawMsg));
+  }
   if (!Array.isArray(pages) || !pages.length) {
     throw new Error("VERIFY_PAGES_JSON must be a non-empty JSON array");
   }
@@ -521,7 +540,7 @@ export async function runLiveVerify() {
     const guardTarget = `${baseUrl}${writeGuardPath}`;
     let guardStatus = 0;
     try {
-      const res = await context.request.post(guardTarget, { data: {} });
+      const res = await context.request.post(guardTarget, { data: {}, maxRedirects: 0 });
       guardStatus = res.status();
     } catch {
       guardStatus = 0;
@@ -549,6 +568,7 @@ export async function runLiveVerify() {
           rejectLoginRedirect,
           defaultMaxDataAgeHours,
           viewports,
+          isPrivateRepo,
         });
         results.push(item);
         if (isPrivateRepo) {
@@ -576,6 +596,9 @@ export async function runLiveVerify() {
 
       passed = failures.length === 0;
     }
+  } catch (err) {
+    const rawMsg = err?.message || String(err);
+    throw new Error(isPrivateRepo ? redactText(rawMsg) : redactPublicError(rawMsg));
   } finally {
     finalPayload = buildSummaryPayload({ baseUrl, writeGuard, results, passed, isPrivateRepo });
     const countsLine = formatRedactedCountsLine(finalPayload);
@@ -597,8 +620,10 @@ export async function runLiveVerify() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const isPrivateRepo = (process.env.VERIFY_IS_PRIVATE_REPO || "false").trim().toLowerCase() === "true";
   runLiveVerify().catch((err) => {
-    console.error(redactText(err?.message || String(err)));
+    const msg = err?.message || String(err);
+    console.error(isPrivateRepo ? redactText(msg) : redactPublicError(msg));
     process.exit(1);
   });
 }

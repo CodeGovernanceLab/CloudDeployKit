@@ -16,6 +16,7 @@ import {
   formatRedactedCountsLine,
   isUnexpectedLoginRedirect,
   loadPlaywright,
+  redactPublicError,
   redactReport,
   redactText,
   resolveViewports,
@@ -268,6 +269,136 @@ test("runLiveVerify requires write_guard_path and aborts before page visits on n
     process.env.VERIFY_WRITE_GUARD_PATH = "/api/ux1/draft";
     await assert.rejects(() => runLiveVerify(), /result=FAIL.*write_guard=200\(ok=false\)/);
     assert.equal(loadPlaywright(tmp).__state.pageVisited, false);
+  } finally {
+    for (const k of Object.keys(process.env)) {
+      if (!(k in oldEnv)) delete process.env[k];
+    }
+    Object.assign(process.env, oldEnv);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("write-guard disables redirects (maxRedirects: 0) and rejects 3xx responses", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cdk-wg-redir-"));
+  const oldEnv = { ...process.env };
+  try {
+    const pkgDir = path.join(tmp, "playwright");
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(path.join(pkgDir, "package.json"), JSON.stringify({ name: "playwright", main: "index.cjs" }));
+    fs.writeFileSync(
+      path.join(pkgDir, "index.cjs"),
+      `let lastPostOpts = null;
+      let pageVisited = false;
+      module.exports = {
+        __state: {
+          get lastPostOpts() { return lastPostOpts; },
+          get pageVisited() { return pageVisited; },
+        },
+        chromium: {
+          async launch() {
+            return {
+              async newContext() {
+                return {
+                  async addCookies() {},
+                  request: {
+                    async post(_url, opts) {
+                      lastPostOpts = opts;
+                      return { status: () => 302 };
+                    },
+                  },
+                  async newPage() {
+                    pageVisited = true;
+                    throw new Error("should not visit page on 302 write-guard");
+                  },
+                };
+              },
+              async close() {},
+            };
+          },
+        },
+      };`,
+    );
+
+    process.env.NODE_PATH = tmp;
+    process.env.VERIFY_BASE_URL = "https://example.workers.dev";
+    process.env.VERIFY_SESSION_TOKEN = "eyJ0ZXN0IjoxfQ.dGVzdHNpZ25hdHVyZQ";
+    process.env.VERIFY_PAGES_JSON = '[{"path":"/v2/"}]';
+    process.env.VERIFY_WRITE_GUARD_PATH = "/api/ux1/draft";
+    process.env.VERIFY_IS_PRIVATE_REPO = "false";
+
+    await assert.rejects(() => runLiveVerify(), /write_guard=302\(ok=false\)/);
+    const st = loadPlaywright(tmp).__state;
+    assert.equal(st.lastPostOpts.maxRedirects, 0);
+    assert.equal(st.pageVisited, false);
+  } finally {
+    for (const k of Object.keys(process.env)) {
+      if (!(k in oldEnv)) delete process.env[k];
+    }
+    Object.assign(process.env, oldEnv);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("public caller navigation and exception messages never leak URLs or paths", async () => {
+  const scrubbed = redactPublicError(
+    "page.goto: net::ERR_FAILED at https://secret-console.example.com/v2/admin/positions from /internal/api/v1",
+  );
+  assert.equal(scrubbed.includes("secret-console.example.com"), false);
+  assert.equal(scrubbed.includes("/v2/admin"), false);
+  assert.equal(scrubbed.includes("/internal/api"), false);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cdk-pub-err-"));
+  const oldEnv = { ...process.env };
+  try {
+    const pkgDir = path.join(tmp, "playwright");
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(path.join(pkgDir, "package.json"), JSON.stringify({ name: "playwright", main: "index.cjs" }));
+    fs.writeFileSync(
+      path.join(pkgDir, "index.cjs"),
+      `module.exports = {
+        chromium: {
+          async launch() {
+            return {
+              async newContext() {
+                return {
+                  async addCookies() {},
+                  request: { async post() { return { status: () => 403 }; } },
+                  async newPage() {
+                    return {
+                      on() {},
+                      off() {},
+                      async setViewportSize() {},
+                      async goto() {
+                        throw new Error("page.goto: net::ERR_ABORTED at https://hidden.example.com/secret/route");
+                      },
+                    };
+                  },
+                };
+              },
+              async close() {},
+            };
+          },
+        },
+      };`,
+    );
+
+    process.env.NODE_PATH = tmp;
+    process.env.VERIFY_BASE_URL = "https://hidden.example.com";
+    process.env.VERIFY_SESSION_TOKEN = "eyJ0ZXN0IjoxfQ.dGVzdHNpZ25hdHVyZQ";
+    process.env.VERIFY_PAGES_JSON = '[{"path":"/secret/route"}]';
+    process.env.VERIFY_WRITE_GUARD_PATH = "/api/ux1/draft";
+    process.env.VERIFY_IS_PRIVATE_REPO = "false";
+
+    let caught = null;
+    try {
+      await runLiveVerify();
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught, "expected navigation failure to reject");
+    assert.equal(String(caught.message).includes("hidden.example.com"), false);
+    assert.equal(String(caught.message).includes("/secret/route"), false);
+    assert.equal(String(caught.message).includes("/api/ux1/draft"), false);
   } finally {
     for (const k of Object.keys(process.env)) {
       if (!(k in oldEnv)) delete process.env[k];
