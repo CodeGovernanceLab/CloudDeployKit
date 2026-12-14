@@ -54,3 +54,7 @@ Reusable credential-free real-data browser audit using a short-lived HMAC read-o
 3. **Add a thin `workflow_dispatch`-only caller workflow** in the private ops repo pinned to a full 40-char `CodeGovernanceLab/CloudDeployKit` commit SHA (`uses:` + `kit_ref:`), with `permissions: contents: read`, `ttl_seconds <= 300`, and `upload_screenshots: true`.
 4. **Allowlist the workflow** in `.github/governance/autoland.json` (`ops_dispatch`) so the Coordinator VPS can dispatch audits on demand and download the private artifacts without local credentials.
 5. **Run a baseline audit** via `workflow_dispatch` or `ops_dispatch`, confirm the write-guard `403` and zero runtime/freshness errors, and inspect the private screenshot + JSON report artifacts.
+
+## Governance & Architecture Docs
+- [Cloud Resource Naming, Least-Privilege IAM & FinOps Standard](docs/cloud-governance-standard.md)
+- [Mac-Free Operations Design (Proposed)](docs/mac-free-operations.md)
