@@ -45,14 +45,16 @@ Format: `<domain>-<app>-<component>[-<env>]` (lowercase ASCII, digits, hyphens o
 - For **Gemini**, prefer Vertex AI via WIF OIDC / Runtime SA (zero API key), or use `.github/workflows/gemini-apikey-rotate.yml` for fully unattended WIF OIDC dual-key rotation of `generativelanguage.googleapis.com`-restricted API keys.
 
 ### AI Provider Keys: Centralize vs. Separate Matrix
-- **Centralize (avoid multi-copy sprawl)** within the **same trust domain**:
-  - Route routine text/structured-output business repositories through that domain's unified AI gateway (`PersonalAIService` for personal/govops workloads; `QuantAIService` for quant workloads). Business repos hold only per-project caller tokens, never upstream provider API keys.
-  - When synchronous latency or payload size (e.g., >3 MiB multimodal contact sheets) prevents async gateway routing within one GitHub organization, store one Org Secret with `visibility: selected` limited strictly to repositories that actually reference it.
-- **Separate (never merge across boundaries)**:
-  - **Cross-domain**: never share upstream provider keys across independent trust domains (`QuantStrategyLab` vs. `Pigbibi`/`PigbibiGovOps` vs. `CodeGovernanceLab`).
-  - **Privilege tier**: keep billing/usage audit keys (e.g., monthly ops read/admin keys) separate from online inference keys, and keep autonomous code-fixing keys (`ai-fixer`, `builder-autofix`) separate from online AI gateway keys so each can be revoked independently.
-  - **Caller identity**: issue one isolated project/caller token per business repository on the gateway (never reuse one caller token across unrelated repos).
-  - **Canonical names**: use provider-explicit names (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENCODE_API_KEY`); forbid generic aliases such as `AI_API_KEY`.
+- **Centralize (single vendor key per provider, zero business-repo sprawl)**:
+  - Route routine text, vision, review, audit, and autonomous code-fixing workflows (`builder-autofix`) through the single unified central AI gateway (`CodeGovernanceLab/AiTaskService`, Cloudflare Worker `cgl-ai-gateway`).
+  - Store upstream vendor API keys strictly in `CodeGovernanceLab/AgentOpsRecords`'s protected `gateway-production` environment (`main`-only), synced to the gateway Worker during deployment. Business and automation repositories hold **zero** upstream LLM API keys.
+  - Authenticate GitHub Actions callers via GitHub Actions OIDC (`id-token: write`, `refs/heads/main`, pinned workflow identity) to mint short-lived gateway tokens; authenticate same-account Cloudflare Workers via Cloudflare Service Bindings (no bearer secret).
+- **Isolate via gateway registry & explicit exceptions**:
+  - **Caller identity & budgets**: register each caller independently in `config/gateway-callers.json` with explicit scenario allowlists, daily request caps, and monthly USD caps (never share a caller identity across unrelated repos or workflows).
+  - **Privilege tier**: keep billing/usage read-only admin keys (if ever needed) separate from online inference keys.
+  - **Intentionally direct services (`managed: false`)**: external runtimes that cannot use Cloudflare Service Bindings or GitHub OIDC (for example standalone backend services or legacy Workers not yet migrated) must be explicitly recorded in `config/gateway-callers.json` with `managed: false` and a documented reason, holding their own isolated key rather than sharing the gateway key.
+  - **Provider console naming & lifecycle**: name central gateway vendor keys `ai-gateway-prod` (`No expiry`) inside dedicated project/workspace containers (e.g., `cgl-aitaskservice` / `cgl-ai-gateway`); name intentionally direct service keys `<service-id>-prod` (`No expiry`). Avoid artificial 30-day/90-day expiries that break unattended operations; rely on gateway per-caller caps, provider spend limits, and incident-driven rotation.
+  - **Canonical GitHub Secret names**: use provider-explicit names (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `OPENCODE_API_KEY`, `DEEPSEEK_API_KEY`); forbid generic aliases such as `AI_API_KEY`.
 
 ### Google Cloud (GCP)
 - **Zero long-lived Service Account JSON keys**. Authenticate via Workload Identity Federation (OIDC) with an `attribute_condition` pinned to both `assertion.repository` and `assertion.ref == 'refs/heads/main'`.
