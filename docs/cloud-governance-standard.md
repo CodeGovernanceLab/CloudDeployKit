@@ -37,10 +37,16 @@ Format: `<domain>-<app>-<component>[-<env>]` (lowercase ASCII, digits, hyphens o
 
 ## 2. Least-Privilege Boundaries
 
+### GitHub Actions Secret Scope (All Repositories)
+- **Credentials live in default-branch-restricted Environments**: Every credential — tokens (`*_TOKEN`), passwords (`*_PASSWORD`, `*_PWD`), API keys (`*_API_KEY`, paired `*_API_KEY_ID`), private keys (`*_PRIVATE_KEY`), and signing secrets (`*_SECRET`, `*_SECRET_KEY`) — MUST be stored as a GitHub Environment secret restricted to the repository's default branch (`main`/`master`). Never create new credentials at repository or organization level, because workflows pushed to non-default branches run before PR gates and can read repository-level and visible organization-level secrets.
+- **Branch restriction mandatory on every Environment with secrets**: Any GitHub Environment that holds secrets MUST enable a deployment branch policy (`custom_branch_policies` limited to the default branch, or `protected_branches` when only the default branch is protected). Environments used by scheduled or unattended jobs omit `required_reviewers` and wait timers while keeping the default-branch restriction.
+- **Explicit configuration exception**: Non-credential configuration values (such as project IDs, bucket URIs, service names, target JSON, chat IDs, WIF provider resource names, and service account emails) may remain at repository level (or in plaintext repository Variables where appropriate).
+- **Plan boundary**: Paid accounts (`Pro` personal accounts and `Team`/`Enterprise` organizations) and all public repositories enforce Environment deployment branch policies. Private repositories on `GitHub Free` organizations do not enforce Environment branch policies; record them explicitly and avoid placing high-privilege credentials there without mitigating controls.
+
 ### Cloudflare
 - **Account vs. User API Tokens**: Create all CI/CD (`gha-*`), service/runtime, and unattended automation tokens as **Account API Tokens** (`/<account_id>/api-tokens`), not User API Tokens (`/profile/api-tokens`), so credentials are bound to the account lifecycle rather than a personal login. Reserve **User API Tokens** strictly for personal interactive CLI or read-only diagnostic tools (`*-ro`).
 - Scope every CI API token to a **single account** (`Include -> Specific account`) and only the exact resource types used (`Workers Scripts: Edit`, `Cloudflare Pages: Edit`, `D1: Edit`, etc.).
-- Public repositories must store `CLOUDFLARE_*` secrets in a protected GitHub Environment (e.g. `web-production`) restricted to `main`/`master`; repository-level `CLOUDFLARE_*` secrets must be empty.
+- Store `CLOUDFLARE_*` secrets in a default-branch-restricted GitHub Environment (e.g. `web-production`); repository-level `CLOUDFLARE_*` credentials must be empty.
 - Unattended-operation policy: do NOT store high-privilege org admin keys in CI solely for auto-rotation, and do NOT impose manual 90-day rotation chores. Rely on single-account/project isolation, restricted scopes, and hard spend caps; rotate manually only on incident or scope change.
 - For **Gemini**, prefer Vertex AI via WIF OIDC / Runtime SA (zero API key), or use `.github/workflows/gemini-apikey-rotate.yml` for fully unattended WIF OIDC dual-key rotation of `generativelanguage.googleapis.com`-restricted API keys.
 
