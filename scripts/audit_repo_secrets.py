@@ -264,20 +264,28 @@ def fetch_repo_audit_data(
         raise AuditReadError(f"{repo} repo variables: expected list")
     var_names = [str(item["name"]) for item in var_items if isinstance(item, dict) and item.get("name")]
 
-    prot_items = _gh_paginated_items(
-        f"repos/{repo}/branches?protected=true&per_page=100",
-        key=None,
-        context=f"{repo} protected branches",
-        runner=runner,
-    )
-    protected_branches = {str(b["name"]) for b in prot_items if isinstance(b, dict) and b.get("name")}
-
     env_items = _gh_paginated_items(
         f"repos/{repo}/environments?per_page=100",
         key="environments",
         context=f"{repo} environments",
         runner=runner,
     )
+
+    needs_protected_branches = any(
+        isinstance(e.get("deployment_branch_policy"), dict)
+        and bool(e["deployment_branch_policy"].get("protected_branches"))
+        for e in env_items
+        if isinstance(e, dict)
+    )
+    protected_branches: set[str] = set()
+    if needs_protected_branches:
+        prot_items = _gh_paginated_items(
+            f"repos/{repo}/branches?protected=true&per_page=100",
+            key=None,
+            context=f"{repo} protected branches",
+            runner=runner,
+        )
+        protected_branches = {str(b["name"]) for b in prot_items if isinstance(b, dict) and b.get("name")}
     environments: list[dict] = []
     for env in env_items:
         ename = str(env.get("name") or "")
