@@ -102,6 +102,17 @@ def find_public_repo_secret_drift(
     return find_repo_secret_drift(repo, is_private, repo_secret_names, allowlist=allowlist)
 
 
+def _protected_mode_gap(protected_branches: set[str], default_branch: str) -> str:
+    """Explain why protected_branches mode is not default-branch-only; "" when it is."""
+    extra = sorted(protected_branches - {default_branch})
+    if extra:
+        return f"protected_branches mode also permits non-default protected branch(es): {', '.join(extra)}"
+    if default_branch not in protected_branches:
+        # GitHub lets every branch deploy in this mode when the repository protects none.
+        return "protected_branches mode while the default branch is not protected"
+    return ""
+
+
 def _environment_restricts_to_default_branch(
     env: dict,
     *,
@@ -130,10 +141,8 @@ def _environment_restricts_to_default_branch(
     if policy.get("protected_branches"):
         if protected_branches is None:
             return False, "protected branches list not verified"
-        extra = sorted(b for b in protected_branches if b != default_branch)
-        if extra:
-            return False, f"protected_branches mode also permits non-default protected branch(es): {', '.join(extra)}"
-        return True, ""
+        reason = _protected_mode_gap(protected_branches, default_branch)
+        return not reason, reason
     return False, "no branch restriction"
 
 

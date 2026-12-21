@@ -148,6 +148,22 @@ class AuditRepoSecretsTests(unittest.TestCase):
         self.assertNotIn("main-only", joined)
         self.assertNotIn("empty-open-env", joined)
 
+    def test_protected_branches_mode_fails_when_no_branch_is_protected(self):
+        violations = find_unrestricted_environment_secret_drift(
+            "org/repo",
+            [
+                {
+                    "name": "production",
+                    "deployment_branch_policy": {"protected_branches": True, "custom_branch_policies": False},
+                    "secret_names": ["DEPLOY_TOKEN"],
+                }
+            ],
+            default_branch="main",
+            protected_branches=set(),
+        )
+        self.assertEqual(len(violations), 1)
+        self.assertIn("default branch is not protected", violations[0])
+
     def test_protected_branches_passes_when_only_default_branch_is_protected(self):
         violations = find_unrestricted_environment_secret_drift(
             "ExampleOrg/App",
