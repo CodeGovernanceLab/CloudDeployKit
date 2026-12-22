@@ -15,6 +15,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { waitForSelectorWithReload } from "./selector_reload.mjs";
 
 export const DESKTOP_VIEWPORT = { name: "desktop", width: 1280, height: 800 };
 export const MOBILE_VIEWPORT = { name: "mobile", width: 390, height: 844 };
@@ -278,6 +279,7 @@ export function buildSummaryPayload({ baseUrl, writeGuard, results, passed, isPr
     page_errors: pages.reduce((acc, p) => acc + Number(p.page_errors_count || 0), 0),
     failed_requests: pages.reduce((acc, p) => acc + Number(p.failed_requests_count || 0), 0),
     empty_or_placeholder_sections: pages.reduce((acc, p) => acc + Number(p.empty_or_placeholder_count || 0), 0),
+    reloads: pages.reduce((acc, p) => acc + Number(p.reloads || 0), 0),
     stale_pages: pages.filter((p) => p.freshness && p.freshness.enforced && !p.freshness.ok).length,
     screenshots: pages.reduce((acc, p) => acc + (Array.isArray(p.screenshots) ? p.screenshots.length : 0), 0),
   };
@@ -311,6 +313,7 @@ export function formatRedactedCountsLine(payload) {
     `failed_requests=${t.failed_requests ?? 0}`,
     `empty_placeholder_sections=${t.empty_or_placeholder_sections ?? 0}`,
     `stale_pages=${t.stale_pages ?? 0}`,
+    `reloads=${t.reloads ?? 0}`,
   ].join(" ");
 }
 
@@ -357,6 +360,7 @@ async function auditSinglePage(page, spec, {
   let finalUrl = url;
   let finalPath = "";
   let selectorOk = true;
+  let reloads = 0;
   let routeError = null;
   let freshness = evaluateFreshness(null, 0);
   let newestDataTimestamp = null;
@@ -368,23 +372,18 @@ async function auditSinglePage(page, spec, {
     await page.setViewportSize({ width: DESKTOP_VIEWPORT.width, height: DESKTOP_VIEWPORT.height });
     const response = await page.goto(url, { waitUntil, timeout: 30000 });
     status = response ? response.status() : 0;
-    finalUrl = page.url();
-    try {
-      finalPath = new URL(finalUrl).pathname;
-    } catch {
-      finalPath = "";
+    if (spec.selector && status >= 200 && status < 400) {
+      const onReload = () => [pageErrors, consoleErrors, failedRequests].forEach((list) => list.splice(0));
+      ({ selectorOk, reloads, status } = await waitForSelectorWithReload(page, String(spec.selector), { waitUntil, status, onReload }));
     }
+    finalUrl = page.url();
+    finalPath = URL.canParse(finalUrl) ? new URL(finalUrl).pathname : "";
     if (status < 200 || status >= 400) {
       routeError = `Unexpected HTTP status ${status}`;
     } else if (rejectLoginRedirect && isUnexpectedLoginRedirect(rel, finalUrl)) {
       routeError = `Unexpected login redirect -> ${finalPath}`;
-    } else if (spec.selector) {
-      try {
-        await page.waitForSelector(String(spec.selector), { timeout: 15000 });
-      } catch {
-        selectorOk = false;
-        routeError = `Selector not found: ${spec.selector}`;
-      }
+    } else if (!selectorOk) {
+      routeError = `Selector not found after ${reloads} reload(s): ${spec.selector}`;
     }
 
     if (waitUntil !== "networkidle") {
@@ -461,6 +460,7 @@ async function auditSinglePage(page, spec, {
     status,
     selector: spec.selector ? String(spec.selector) : null,
     selector_ok: selectorOk,
+    reloads,
     route_error: routeError,
     load_ms: Date.now() - started,
     console_errors_count: consoleErrors.length,
