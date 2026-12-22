@@ -26,6 +26,7 @@ import {
   sanitizeUrlPath,
   verifyWriteGuardResponse,
 } from "../scripts/playwright_readonly_verify.mjs";
+import { MAX_SELECTOR_RELOADS, waitForSelectorWithReload } from "../scripts/selector_reload.mjs";
 
 test("isUnexpectedLoginRedirect flags /login and /auth redirects on non-login paths", () => {
   assert.equal(isUnexpectedLoginRedirect("/v2/", "https://example.workers.dev/login"), true);
@@ -406,4 +407,42 @@ test("public caller navigation and exception messages never leak URLs or paths",
     Object.assign(process.env, oldEnv);
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+/** A page whose selector appears on the given load number (1 is the first load). */
+function fakePage({ appearsOnLoad = Infinity, reloadStatus = 200 } = {}) {
+  const page = {
+    load: 1,
+    async waitForSelector() {
+      if (page.load < appearsOnLoad) throw new Error("Timeout");
+    },
+    async waitForTimeout() {},
+    async reload() {
+      page.load += 1;
+      return { status: () => reloadStatus };
+    },
+  };
+  return page;
+}
+const run = (page, onReload) => waitForSelectorWithReload(page, "#root", { waitUntil: "load", status: 200, onReload });
+
+test("a selector on the first load needs no reload", async () => {
+  assert.deepEqual(await run(fakePage({ appearsOnLoad: 1 })), { selectorOk: true, reloads: 0, status: 200 });
+});
+
+test("a stale first load recovers and drops the abandoned load's errors", async () => {
+  const errors = ["module script MIME type"];
+  const result = await run(fakePage({ appearsOnLoad: 2 }), () => errors.splice(0));
+  assert.deepEqual(result, { selectorOk: true, reloads: 1, status: 200 });
+  assert.deepEqual(errors, []);
+});
+
+test("a page that is always blank still fails after the bounded reloads", async () => {
+  const page = fakePage();
+  assert.deepEqual(await run(page), { selectorOk: false, reloads: MAX_SELECTOR_RELOADS, status: 200 });
+  assert.equal(page.load, 1 + MAX_SELECTOR_RELOADS);
+});
+
+test("an HTTP error on reload stops at once and is reported", async () => {
+  assert.deepEqual(await run(fakePage({ reloadStatus: 503 })), { selectorOk: false, reloads: 1, status: 503 });
 });
