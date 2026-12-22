@@ -6,12 +6,23 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
 from typing import Any
 
-VERIFY_URL = "https://api.cloudflare.com/client/v4/user/tokens/verify"
+API_BASE = "https://api.cloudflare.com/client/v4"
+
+
+def verify_url(account_id: str = "") -> str:
+    """Account API tokens verify under their account; the user endpoint only accepts user tokens."""
+    cleaned = (account_id or "").strip()
+    if not cleaned:
+        return f"{API_BASE}/user/tokens/verify"
+    if not re.fullmatch(r"[0-9a-f]{32}", cleaned):
+        raise ValueError("CLOUDFLARE_ACCOUNT_ID must be 32 lowercase hex characters.")
+    return f"{API_BASE}/accounts/{cleaned}/tokens/verify"
 
 
 def parse_iso_utc(raw: str) -> dt.datetime:
@@ -30,7 +41,7 @@ def evaluate_token_payload(
     warn_days: int = 14,
     now: dt.datetime | None = None,
 ) -> tuple[bool, str]:
-    """Evaluate Cloudflare /user/tokens/verify response payload."""
+    """Evaluate a Cloudflare token verify response payload."""
     if not isinstance(payload, dict) or not payload.get("success"):
         errors = payload.get("errors") if isinstance(payload, dict) else None
         return False, f"Cloudflare token verification failed: {errors or 'unsuccessful response'}"
@@ -64,6 +75,7 @@ def evaluate_token_payload(
 def verify_cloudflare_token(
     token: str,
     *,
+    account_id: str = "",
     warn_days: int = 14,
     timeout_seconds: float = 15.0,
     opener=urllib.request.urlopen,
@@ -71,8 +83,12 @@ def verify_cloudflare_token(
     cleaned = (token or "").strip()
     if not cleaned:
         return False, "CLOUDFLARE_API_TOKEN is empty."
+    try:
+        url = verify_url(account_id)
+    except ValueError as exc:
+        return False, str(exc)
     req = urllib.request.Request(
-        VERIFY_URL,
+        url,
         headers={
             "Authorization": f"Bearer {cleaned}",
             "Accept": "application/json",
@@ -94,7 +110,8 @@ def main() -> int:
     ap.add_argument("--warn-days", type=int, default=14)
     args = ap.parse_args()
     token = os.environ.get("CLOUDFLARE_API_TOKEN", "")
-    ok, msg = verify_cloudflare_token(token, warn_days=args.warn_days)
+    account_id = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
+    ok, msg = verify_cloudflare_token(token, account_id=account_id, warn_days=args.warn_days)
     print(msg)
     return 0 if ok else 1
 

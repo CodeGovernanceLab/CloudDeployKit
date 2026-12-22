@@ -1,0 +1,45 @@
+diff --git a/.github/workflows/cloudflare-token-health.yml b/.github/workflows/cloudflare-token-health.yml
+index f6b4866..779cd14 100644
+--- a/.github/workflows/cloudflare-token-health.yml
++++ b/.github/workflows/cloudflare-token-health.yml
+@@ -7,6 +7,11 @@ on:
+         description: Full 40-character commit SHA of CodeGovernanceLab/CloudDeployKit
+         type: string
+         required: true
++      environment:
++        description: Optional GitHub Environment that holds the token (leave empty for repository secrets)
++        type: string
++        required: false
++        default: ""
+       warn_days:
+         description: Fail and alert when token expires within this many days
+         type: number
+@@ -14,8 +19,11 @@ on:
+         default: 14
+     secrets:
+       CLOUDFLARE_API_TOKEN:
+-        description: Scoped Cloudflare API token to verify (read-only /user/tokens/verify)
++        description: Scoped Cloudflare API token to verify (read-only)
+         required: true
++      CLOUDFLARE_ACCOUNT_ID:
++        description: Account that owns the token; required for Account API tokens, omit for user tokens
++        required: false
+ 
+ permissions: {}
+ 
+@@ -24,6 +32,7 @@ jobs:
+     name: Verify Cloudflare API Token Health
+     runs-on: ubuntu-latest
+     timeout-minutes: 5
++    environment: ${{ inputs.environment }}
+     permissions:
+       contents: read
+     steps:
+@@ -52,6 +61,7 @@ jobs:
+       - name: Check Cloudflare API token status and expiry
+         env:
+           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
++          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+           WARN_DAYS: ${{ inputs.warn_days }}
+         run: |
+           set -euo pipefail
