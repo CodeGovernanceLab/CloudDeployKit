@@ -23,6 +23,9 @@ FORBIDDEN_CREDENTIAL_PATTERNS = (
     re.compile(r"_SECRET_KEY$"),
     re.compile(r"_API_KEY$"),
     re.compile(r"_PRIVATE_KEY$"),
+    # Session logins, password lists and vendor keys that the endings above miss. A bare
+    # `_KEY` is left out: identifiers such as `..._ACCOUNT_KEY` use it too.
+    re.compile(r"(?:^|_)(?:SESSION_STRING|API_HASH|PASSWORDS|APPCODE|WEB_KEY|ATTACHMENT_KEY|AUTH_CODE)$"),
 )
 
 PAIRED_KEY_ID_SUFFIX = "_API_KEY_ID"

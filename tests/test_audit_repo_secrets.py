@@ -69,6 +69,14 @@ class AuditRepoSecretsTests(unittest.TestCase):
             ):
                 self.assertNotIn(allowed, flagged)
 
+    def test_flags_session_logins_and_vendor_keys_but_not_identifiers(self):
+        credentials = ["SESSION_STRING", "TG_SESSION_STRING", "API_HASH", "PORTAL_PASSWORDS", "MARKET_APPCODE",
+                       "MAP_WEB_KEY", "CLAIM_ATTACHMENT_KEY", "SMTP_AUTH_CODE"]
+        identifiers = ["REPORT_ACCOUNT_KEY", "DAILY_TARGET_KEY", "ROTATION_PUBLIC_KEY", "API_ID", "PORTAL_USERNAMES"]
+        flagged = find_repo_secret_drift("ExampleOrg/App", is_private=True, repo_secret_names=credentials + identifiers)
+        self.assertEqual(len(flagged), len(credentials))
+        self.assertFalse([name for name in identifiers if name in "\n".join(flagged)])
+
     def test_would_have_flagged_platform_kit_app_key_and_broker_pair(self):
         violations = find_repo_secret_drift(
             "ExampleOrg/PlatformKit",
