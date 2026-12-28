@@ -53,7 +53,7 @@ Format: `<domain>-<app>-<component>[-<env>]` (lowercase ASCII, digits, hyphens o
 ### AI Provider Keys: Centralize vs. Separate Matrix
 - **Centralize (single vendor key per provider, zero business-repo sprawl)**:
   - Route routine text, vision, review, audit, and autonomous code-fixing workflows (`builder-autofix`) through the single unified central AI gateway (`CodeGovernanceLab/AiTaskService`, Cloudflare Worker `cgl-ai-gateway`).
-  - Store upstream vendor API keys strictly in `CodeGovernanceLab/AgentOpsRecords`'s protected `gateway-production` environment (`main`-only), synced to the gateway Worker during deployment. Business and automation repositories hold **zero** upstream LLM API keys.
+  - Store upstream vendor API keys strictly in the protected `gateway-production` environment (`main`-only) hosted in the public `CodeGovernanceLab/AgentOpsBroker` repository (migrating from private `AgentOpsRecords` so GitHub enforces Environment branch policies on Free organizations, per the plan boundary above), synced to the gateway Worker during deployment. Business and automation repositories hold **zero** upstream LLM API keys.
   - Authenticate GitHub Actions callers via GitHub Actions OIDC (`id-token: write`, `refs/heads/main`, pinned workflow identity) to mint short-lived gateway tokens; authenticate same-account Cloudflare Workers via Cloudflare Service Bindings (no bearer secret).
 - **Isolate via gateway registry & explicit exceptions**:
   - **Caller identity & budgets**: register each caller independently in `config/gateway-callers.json` with explicit scenario allowlists, daily request caps, and monthly USD caps (never share a caller identity across unrelated repos or workflows).

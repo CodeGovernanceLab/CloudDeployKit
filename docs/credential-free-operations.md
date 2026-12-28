@@ -1,22 +1,26 @@
 # Credential-Free Control-Plane Operations Architecture
 
-Status: **Phase 1 Approved and In Progress (Read Coverage)** — Phases 2 and 3 remain gated by Section 6 rollout criteria.  
-Last updated: `2026-12-20`  
+Status: **Phase 1 Read Coverage & `agentops-builder ops` Workflow-Toggle Live** — Remaining Phase 2/3 cloud-write operations stay gated by Section 6 rollout criteria.  
+Last updated: `2026-12-28`  
 Scope: Cross-organization operations across `CodeGovernanceLab`, `QuantStrategyLab`, `GdeiAssistant`, `Pigbibi`, and `PigbibiGovOps`.
 
-This document defines a device-agnostic, credential-free operating model that eliminates routine reliance on any personal workstation (`gcloud`, `wrangler`, `gh secret`, ad-hoc local scripts, or local authenticated browser sessions) while preserving Owner control over high-risk changes, least-privilege IAM, and zero-secret-exposure guarantees defined in [`cloud-governance-standard.md`](./cloud-governance-standard.md).
+This document defines a credential-free control-plane operating model that keeps routine cloud deployment and verification credentials off development hosts and personal workstations (`gcloud`, `wrangler`, provider API keys, and local authenticated browser sessions) while preserving Owner control over high-risk changes, least-privilege IAM, and zero-secret-exposure guarantees defined in [`cloud-governance-standard.md`](./cloud-governance-standard.md).
+
+### Current Host Split
+- **Owner's personal Mac**: Retains full Owner `gh` login for GitHub governance, Owner approvals, and rare break-glass actions, while staying free of routine cloud deployment credentials (`gcloud`, `wrangler`, upstream LLM keys).
+- **VPS development hosts**: Remain strictly credential-free, accessing GitHub and allowlisted operational actions exclusively through the `AgentOpsBroker` Unix socket proxy (holding no personal PATs, cloud CLI credentials, or `VERIFY_SESSION_SECRET`).
 
 ---
 
 ## 1. Operation Categories & Target Control-Plane Paths
 
-Routine operational actions fall into four security categories. Personal workstations are reserved strictly for rare **break-glass** bootstrap and secret-entry flows, never day-to-day reads, approvals, or steady-state mutations.
+Routine operational actions fall into four security categories. VPS development hosts remain strictly credential-free via the Broker Unix socket proxy; the Owner's personal Mac retains full Owner `gh` login for GitHub governance and rare break-glass actions while staying free of routine cloud deploy credentials.
 
 | Category | Examples | Legacy Workstation Pattern | Target Control-Plane Path |
 | --- | --- | --- | --- |
 | `approval` | Apply `owner-approved` labels; approve protected GitHub Environment deployments | Local `gh pr edit` scripts or workstation web sessions | Telegram one-tap two-step confirmation (`AgentOps` router, head-SHA bound) and GitHub Mobile / Web Environment approval gates |
-| `read` | Inspect Cloud Run services/jobs, Cloud Scheduler, IAM/WIF bindings, Cloud Monitoring policies, 14-day logs, GCS observation state, GitHub repo/secret metadata, and live authenticated UI | Local `gcloud`, `gh api`, or local browser Playwright | Read-only OIDC workflows (`ops-audit-readonly`, `ops-cloud-runtime-snapshot.yml`, `ops-free-tier-guard.yml`, `watch-deadman.yml`), scheduled secret/config metadata snapshots, and `CloudDeployKit/live-readonly-verify.yml` via `agentops-builder ops run` |
-| `cloud write` | Pause/resume non-trading Cloud Scheduler jobs, prune orphaned 0-channel alert policies, toggle non-governance GitHub Actions workflows, re-pin reviewed container digests, sync bot webhooks | Ad-hoc local `gcloud` / `gh` / `curl` commands | Allowlisted `ops-change-*.yml` workflows (`workflow_dispatch`, `refs/heads/main`, `dry_run: true` default, `ops-change-approved` Environment with Owner reviewer) — **gated on Phase 2/3** |
+| `read` | Inspect Cloud Run services/jobs, Cloud Scheduler, IAM/WIF bindings, Cloud Monitoring policies, 14-day logs, GCS observation state, GitHub repo/secret metadata, and live authenticated UI | Local `gcloud`, `gh api`, or local browser Playwright | **Live**: Read-only OIDC workflows (`ops-audit-readonly`, `ops-cloud-runtime-snapshot.yml`, `ops-free-tier-guard.yml`, `watch-deadman.yml`), scheduled secret/config metadata snapshots, CI `CloudDeployKit/live-readonly-verify.yml` (HMAC `VERIFY_SESSION_SECRET`), and interactive VPS verification via Broker Ed25519 `readonly-session` |
+| `cloud write` | Toggle non-governance GitHub Actions workflows (**live**); pause/resume non-trading Cloud Scheduler jobs, prune orphaned 0-channel alert policies, re-pin reviewed container digests, sync bot webhooks | Ad-hoc local `gcloud` / `gh` / `curl` commands | **Live**: `agentops-builder ops` workflow-toggle over the Broker Unix socket proxy. **Gated (Phase 2/3)**: Allowlisted `ops-change-*.yml` workflows (`workflow_dispatch`, `refs/heads/main`, `dry_run: true` default, `ops-change-approved` Environment with Owner reviewer) |
 | `secret value` | Create/rotate GitHub Environment secrets, Cloudflare Worker secrets, GitHub Apps, Fine-Grained PATs | Local `gh secret set` / `wrangler secret put` | Owner enters secret values directly in GitHub or Cloudflare Web/Mobile UI (or ephemeral Cloud Shell for one-time bootstrap); agents never receive, print, or store plaintext values |
 
 ---
@@ -31,14 +35,17 @@ Routine operational actions fall into four security categories. Personal worksta
 - **Deployment / Change Gate Approvals**:
   - Handled via **GitHub Protected Environments** (`Required reviewers: Owner`, `Deployment branches: main` only). The Owner approves from any mobile or web client without terminal access.
 
-### 2.2 `read` — Credential-Free Diagnostics & Config Snapshots (Phase 1 — Active)
+### 2.2 `read` — Credential-Free Diagnostics & Config Snapshots (Phase 1 — Live)
 - **Cloud runtime & health reads**: Run through `workflow_dispatch` and scheduled workflows in each domain's private ops repository (e.g., `ops-cloud-runtime-snapshot.yml`, `ops-free-tier-guard.yml`, `watch-deadman.yml`), authenticated via narrow read-only GCP OIDC (`ops-audit-readonly` / `ops-watch`).
 - **GitHub & WIF configuration metadata**: Collected by a scheduled read-only audit workflow (metadata names and policies only, never secret values) and published to a private location readable by development hosts, eliminating workstation round-trips for routine governance verification.
-- **Authenticated UI verification**: Runs through `CodeGovernanceLab/CloudDeployKit/.github/workflows/live-readonly-verify.yml` (pinned 40-char SHA + `kit_ref`) or the Broker's dedicated `verifier`-role `readonly-session` endpoint (`<= 300s` HMAC cookie, enforced write-guard `403`).
-- **Rule**: No development host or personal workstation should hold persistent cloud credentials for routine reads.
+- **Authenticated UI verification**:
+  - **CI**: Runs through `CodeGovernanceLab/CloudDeployKit/.github/workflows/live-readonly-verify.yml` (pinned 40-char SHA + `kit_ref`) using a short-lived HMAC `VERIFY_SESSION_SECRET` session (`<= 300s` TTL, enforced write-guard `403`).
+  - **Interactive VPS**: Uses `AgentOpsBroker`'s dedicated `verifier`-role **Ed25519-signed `readonly-session`** endpoint (`<= 300s` TTL, enforced write-guard `403`, asymmetric public-key verification on the target app so VPS hosts never hold `VERIFY_SESSION_SECRET`).
+- **Rule**: VPS development hosts hold zero cloud or GitHub credentials and operate strictly through the Broker Unix socket proxy; the Owner's personal Mac keeps full Owner `gh` login for governance while staying free of routine cloud deploy credentials.
 
-### 2.3 `cloud write` — Allowlisted `ops-change` Workflows (Phase 2/3 — Gated)
-- Every `ops-change` workflow MUST enforce:
+### 2.3 `cloud write` — Workflow-Toggle Live; Remaining `ops-change` Workflows Gated (Phase 2/3)
+- **Live (`workflow-toggle`)**: Non-governance GitHub Actions workflow enable/disable runs via `agentops-builder ops` through the Broker Unix socket proxy, enforcing the allowlist and refusing governance/security workflows.
+- **Gated (Phase 2/3 cloud mutations)**: Every `ops-change` workflow MUST enforce:
   1. `on: workflow_dispatch` only (never `pull_request` or `schedule`), restricted to `github.ref == 'refs/heads/main'`.
   2. `dry_run: true` by default — run `dry_run=true` first to produce a redacted plan artifact before requesting Owner approval for `dry_run=false`.
   3. Protected GitHub Environment `ops-change-approved` with `Required reviewers: Owner` and `Deployment branches: main`.
@@ -62,7 +69,7 @@ Only the operations below are eligible when Phases 2 and 3 are approved. Any mut
 | --- | --- | --- | --- | --- | --- |
 | `scheduler-state` | `ops-change-scheduler.yml` | `pause` or `resume` an existing Cloud Scheduler job | Target alias + scheduler name MUST exist in reviewed `config/ops-change-allowlist.json`; **funds-path live trading schedulers excluded** | `dry_run=true` prints current + planned state; apply verifies resulting `state` (`PAUSED`/`ENABLED`) | Dispatch inverse action (`resume` ↔ `pause`) |
 | `monitoring-policy-prune` | `ops-change-monitoring.yml` | Delete an orphaned/0-channel Cloud Monitoring alert policy, or attach an existing declared notification channel | Policy ID / display name MUST match a PR-reviewed manifest entry; refuses deletion if `notificationChannels` is non-empty unless explicitly authorized in merged PR | `dry_run=true` prints policy summary + channel count; apply verifies absence or updated channel count | Recreate from recorded redacted pre-delete snapshot |
-| `workflow-toggle` | `ops-change-gh-workflow.yml` | `disable` or `enable` a GitHub Actions workflow in an allowlisted org repo | Repo + workflow file MUST be in allowlist; **cannot disable governance/security workflows** (`pr-governance`, `autoland`, `gitleaks`, `broker-policy-deploy`) | `dry_run=true` prints current workflow `state`; apply verifies `active` / `disabled_manually` | Dispatch inverse action (`enable` ↔ `disable`) |
+| `workflow-toggle` | **`agentops-builder ops` (Live)** / `ops-change-gh-workflow.yml` | `disable` or `enable` a GitHub Actions workflow in an allowlisted org repo | Repo + workflow file MUST be in allowlist; **cannot disable governance/security workflows** (`pr-governance`, `autoland`, `gitleaks`, `broker-policy-deploy`) | Prints current workflow `state`; verifies `active` / `disabled_manually` | Run inverse action (`enable` ↔ `disable`) |
 | `cloudrun-image-repin` | Existing per-repo deploy workflows | Update an existing Cloud Run job/service to a reviewed immutable digest | Pinned by `main` SHA + `@sha256:` image digest; never creates jobs or modifies schedulers | Printed image digest + live revision readback | Re-dispatch with prior known-good digest |
 | `webhook-sync` | `ops-change-webhook.yml` | Re-register a bot webhook using an Environment secret | Endpoint URL from repo variable; secret read strictly from protected Environment, passed via stdin/config without echo | `dry_run=true` calls `getWebhookInfo` (redacted); apply verifies `ok: true` | Re-run with previous URL or `deleteWebhook` |
 
@@ -116,7 +123,8 @@ Every control-plane operation leaves a tamper-evident trail across four independ
 ## 6. Rollout Sequence & Gates
 
 1. **Design sign-off**: Complete.
-2. **Phase 1 (Read coverage — APPROVED & IN PROGRESS)**: Onboard all remaining targets to read-only audit workflows (`ops-audit-readonly` + cross-account GitHub/WIF config metadata snapshot) and verify scheduled health checks run green.
-3. **Phase 2 (First `ops-change` workflows — GATED)**: Requires explicit Owner sign-off after Phase 1 is green. Bootstrap `gh-<org>-ops-change` + `ops-change-approved` once, starting with the two lowest-risk operations (`scheduler-state` for non-trading jobs and `monitoring-policy-prune`).
-4. **Phase 3 (Expand allowlist gradually — GATED)**: Add `workflow-toggle` and `webhook-sync` only after Phase 2 completes at least two verified end-to-end control-plane changes with zero incidents.
-5. **Steady state**: Personal workstations hold no persistent cloud deploy credentials; workstations are used only for rare break-glass tasks listed in Section 3.
+2. **Phase 1 (Read coverage — LIVE)**: Read-only audit workflows (`ops-audit-readonly` + cross-account GitHub/WIF config metadata snapshots), CI `live-readonly-verify.yml` (HMAC `VERIFY_SESSION_SECRET`), and Broker Ed25519 `readonly-session` interactive VPS verification are live.
+3. **Targeted GitHub ops (`workflow-toggle` — LIVE)**: Non-governance GitHub Actions workflow toggling is live via `agentops-builder ops` through the Broker Unix socket proxy.
+4. **Phase 2 (First cloud `ops-change` workflows — GATED)**: Requires explicit Owner sign-off. Bootstrap `gh-<org>-ops-change` + `ops-change-approved` once, starting with the two lowest-risk operations (`scheduler-state` for non-trading jobs and `monitoring-policy-prune`).
+5. **Phase 3 (Expand allowlist gradually — GATED)**: Add `webhook-sync` and any remaining cloud mutations only after Phase 2 completes at least two verified end-to-end control-plane changes with zero incidents.
+6. **Steady-state host split**: Owner's personal Mac keeps full Owner `gh` login for governance and rare break-glass tasks while holding no routine cloud deploy credentials; VPS development hosts remain strictly credential-free via the Broker Unix socket proxy.

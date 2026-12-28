@@ -43,7 +43,7 @@ jobs:
 
 ## Live Read-Only UI Audit (`live-readonly-verify.yml`)
 
-Reusable credential-free real-data browser audit using a short-lived HMAC read-only session (`<= 300s` TTL):
+Reusable credential-free real-data browser audit for CI using a short-lived HMAC read-only session (`VERIFY_SESSION_SECRET`, `<= 300s` TTL). For interactive VPS verification, use `AgentOpsBroker`'s Ed25519-signed `readonly-session` flow instead of holding `VERIFY_SESSION_SECRET` on the host:
 - Checks every route in `pages_json`, verifies the write-guard `POST` returns `403`, and records per-page console errors, page errors, failed network requests, empty/placeholder sections, and newest rendered data timestamp vs `max_data_age_hours`.
 - Captures desktop (`1280x800`) + mobile (`390x844`) full-page screenshots and writes a redacted JSON report (scrubbing account IDs, emails, tokens, and currency amounts).
 - **Private-repo boundary**: screenshots and the JSON report are uploaded as GitHub Actions artifacts **only when the calling repository is private** (`github.event.repository.private == true`). Public callers receive only pass/fail and redacted aggregate counts.
@@ -57,4 +57,4 @@ Reusable credential-free real-data browser audit using a short-lived HMAC read-o
 
 ## Governance & Architecture Docs
 - [Cloud Resource Naming, Least-Privilege IAM & FinOps Standard](docs/cloud-governance-standard.md)
-- [Mac-Free Operations Design (Proposed)](docs/mac-free-operations.md)
+- [Credential-Free Control-Plane Operations Architecture](docs/credential-free-operations.md)
