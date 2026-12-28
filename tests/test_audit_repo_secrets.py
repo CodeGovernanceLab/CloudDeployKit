@@ -77,6 +77,14 @@ class AuditRepoSecretsTests(unittest.TestCase):
         self.assertEqual(len(flagged), len(credentials))
         self.assertFalse([name for name in identifiers if name in "\n".join(flagged)])
 
+    def test_flags_signing_keys_and_pem_secrets(self):
+        credentials = ["GATEWAY_SIGNING_KEYS", "READONLY_SIGNING_KEY", "APP_PRIVATE_PEM"]
+        violations = find_repo_secret_drift("ExampleOrg/App", is_private=False, repo_secret_names=credentials)
+        self.assertEqual(len(violations), len(credentials))
+        joined = "\n".join(violations)
+        for name in credentials:
+            self.assertIn(name, joined)
+
     def test_would_have_flagged_platform_kit_app_key_and_broker_pair(self):
         violations = find_repo_secret_drift(
             "ExampleOrg/PlatformKit",
