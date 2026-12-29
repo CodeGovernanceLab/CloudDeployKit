@@ -10,6 +10,7 @@ from audit_repo_secrets import (
     DEFAULT_CONFIG_ALLOWLIST,
     fetch_org_audit_data,
     fetch_repo_audit_data,
+    find_open_environment_drift,
     find_org_credential_secret_drift,
     find_public_repo_secret_drift,
     find_repo_secret_drift,
@@ -194,6 +195,16 @@ class AuditRepoSecretsTests(unittest.TestCase):
             ],
         )
         self.assertEqual(violations, [])
+
+    def test_flags_an_empty_environment_that_any_branch_may_use(self):
+        found = find_open_environment_drift("org/repo", [
+            {"name": "open", "deployment_branch_policy": None, "secret_names": []},
+            {"name": "limited", "deployment_branch_policy": {"custom_branch_policies": True}, "secret_names": []},
+            {"name": "holds-secrets", "deployment_branch_policy": None, "secret_names": ["A_TOKEN"]},
+        ])
+        self.assertEqual(
+            found, ["org/repo: environment 'open' has no branch restriction; restrict it or delete it"]
+        )
 
     def test_flags_visible_org_level_credential_secrets(self):
         violations = find_org_credential_secret_drift(

@@ -177,6 +177,15 @@ def find_unrestricted_environment_secret_drift(
     return violations
 
 
+def find_open_environment_drift(repo: str, environments: list[dict]) -> list[str]:
+    """Flag an Environment without secrets that any branch may use; one with secrets is reported above."""
+    return [
+        f"{repo}: environment '{env['name']}' has no branch restriction; restrict it or delete it"
+        for env in sorted(environments, key=lambda item: str(item.get("name") or ""))
+        if env.get("name") and not env.get("secret_names") and not env.get("deployment_branch_policy")
+    ]
+
+
 def find_org_credential_secret_drift(
     org: str,
     org_secrets: list[dict],
@@ -395,6 +404,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = subprocess.run) -> i
                 default_branch=default_branch,
                 protected_branches=protected_branches,
             ),
+            *find_open_environment_drift(repo, environments),
             *find_secret_naming_and_collision_drift(repo, names, var_names),
         ]
         status = "DRIFT" if violations else "OK"
