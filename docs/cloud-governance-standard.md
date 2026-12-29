@@ -2,7 +2,30 @@
 
 Standard reference for Cloudflare, Google Cloud (GCP), and Microsoft Azure resources deployed through `CloudDeployKit`.
 
+## 0. Five Rules
+
+This file is the only place for these rules. Other documents link here. `scripts/audit_repo_secrets.py` checks what GitHub shows; the rest is checked when a resource is created or changed.
+
+1. **One trust level per cloud account.** A permission such as `Workers Scripts: Edit` covers every Worker of the account, whatever the token is called. Control-plane services (approvals, identity broker, AI gateway) therefore never share an account with product or personal sites.
+2. **One purpose per identity.** One workload has one token, environment or service account. Two workflows of the same workload may share it; two workloads never do.
+3. **One mechanism per task.** Before adding a schedule, a monitor or a secret, look for the existing one and extend it. A replacement removes the old one in the same task.
+4. **Names say what is true now.** A name contains the domain, workload and scope, and never a host that can change. Rename when the thing is changed anyway; a rename alone does not justify an outage.
+5. **Free by default.** A resource that costs money while idle needs a recorded reason.
+
+### Schedules
+| Need | Mechanism |
+| --- | --- |
+| Start a cloud job at an exact time | The cloud's own scheduler |
+| Start a GitHub workflow on time or more often than daily | AgentOps `timers` |
+| Report a workflow that did not start or hangs | AgentOps `run_watch` |
+| Report a machine that went offline | A dead-man switch outside that machine and outside GitHub |
+| Daily or weekly work that may start hours late | GitHub `schedule` |
+
+GitHub's own schedule often starts hours late. A workflow whose result depends on the time of day must not rely on it. Jobs on GitHub-hosted runners in private repositories use paid minutes, so frequent checks belong in the router or on an own runner.
+
 ## 1. Resource Naming Convention
+
+New resources follow this format. Existing resources keep their name until they are replaced.
 
 Format: `<domain>-<app>-<component>[-<env>]` (lowercase ASCII, digits, hyphens only; max 48 chars).
 
@@ -18,12 +41,12 @@ Format: `<domain>-<app>-<component>[-<env>]` (lowercase ASCII, digits, hyphens o
   - Personal Interactive Diagnostics: `<domain>-<tool>-ro`
 
 ### Google Cloud (GCP)
-- **Project**: `<domain>-<tier>-<suffix>` (e.g. `example-prod-01`)
+- **Project**: `<domain>-<app>`, one workload per project (e.g. `example-api`)
 - **Cloud Run Service**: `<domain>-<app>-svc`
 - **Cloud Run Job**: `<domain>-<app>-job-<task>`
 - **Artifact Registry**: `<domain>-<app>-images` (single-region)
 - **GCS Bucket**: `<domain>-<app>-<purpose>-<region>`
-- **Service Accounts**: `sa-deploy-<app>` (CI deployer) and `sa-run-<app>` (runtime)
+- **Service Accounts**: `gh-<repo>-<role>` (used by GitHub Actions) and `sa-run-<app>` (runtime)
 - **Required Labels**: `domain`, `repo`, `env`, `managed-by`
 
 ### Microsoft Azure
