@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 VERSION_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-NEW_WORKER_RE = re.compile(r"\bcode: 10007\b")
+NEW_WORKER_RE = re.compile(r"\bcode: (?:10007|10090)\b")
 
 
 def run_wrangler(command: list[str]) -> tuple[int, str, str]:
