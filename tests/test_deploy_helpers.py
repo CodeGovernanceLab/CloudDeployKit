@@ -80,7 +80,23 @@ class VerifyHttpProbesTests(unittest.TestCase):
                 "https://example.workers.dev",
                 [{"path": "/api/overview", "status": 401}],
                 fetch_fn=lambda _: 200,
+                wait_fn=lambda _: None,
             )
+
+    def test_probes_wait_for_a_release_to_spread(self):
+        answers, waits = [500, RuntimeError("Network error"), 200], []
+
+        def fetch(_):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        run_probes("https://example.workers.dev", [{"path": "/", "status": 200}], fetch_fn=fetch, wait_fn=waits.append)
+        self.assertEqual(waits, [5, 15])
+        answers = [RuntimeError("Network error")] * 3
+        with self.assertRaisesRegex(RuntimeError, "Network error"):
+            run_probes("https://example.workers.dev", [{"path": "/", "status": 200}], fetch_fn=fetch, wait_fn=waits.append)
 
 
 if __name__ == "__main__":

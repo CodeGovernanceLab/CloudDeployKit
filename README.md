@@ -4,6 +4,7 @@ Reusable, zero-local-credential GitHub Actions deployment workflows shared acros
 
 ## Design
 - **Template Method + Strategy**: Common safety guards (`workflow_dispatch`, `refs/heads/main`, `dry_run` default `true`, concurrency lock, account mismatch check, runtime-secret guard, post-deploy version/binding readback, HTTP probes) live here once.
+- **Releases undo themselves** (`cloudflare-worker-deploy.yml`): the live version is remembered before a release. When the release, its readback or its probes fail, the Worker returns to that version and the run stays red. Limits: the first release of a Worker has no earlier version, and data or secrets that changed meanwhile do not return.
 - **Public + GitHub Free Private compatibility**: Pass `environment: web-production` for public repos; omit `environment` for GitHub Free private repos so repository secrets are used automatically.
 - **Unified secret naming**:
   - `CLOUDFLARE_ACCOUNT_ID`

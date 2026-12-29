@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -25,9 +26,26 @@ def probe_url(url: str, timeout: int = 20) -> int:
         return int(err.code)
     except URLError as err:
         raise RuntimeError(f"Network error probing {url}: {err.reason}") from None
+    except TimeoutError:
+        raise RuntimeError(f"Network error probing {url}: timed out") from None
 
 
-def run_probes(base_url: str, probes: list[dict], *, fetch_fn=probe_url) -> list[dict]:
+def _probe(url: str, expected: int, fetch_fn, wait_fn) -> int | None:
+    """The status, after two more tries when it is not the expected one: a new release needs a moment to spread."""
+    for pause in (5, 15, None):
+        try:
+            actual = int(fetch_fn(url))
+        except RuntimeError:
+            if pause is None:
+                raise
+            actual = None
+        if actual == expected or pause is None:
+            return actual
+        wait_fn(pause)
+    return None
+
+
+def run_probes(base_url: str, probes: list[dict], *, fetch_fn=probe_url, wait_fn=time.sleep) -> list[dict]:
     base = base_url.strip().rstrip("/")
     if not base.startswith(("https://", "http://")):
         raise ValueError("base_url must start with http:// or https://")
@@ -40,7 +58,7 @@ def run_probes(base_url: str, probes: list[dict], *, fetch_fn=probe_url) -> list
         if not path.startswith("/"):
             path = "/" + path
         expected = int(item["status"])
-        actual = int(fetch_fn(base + path))
+        actual = _probe(base + path, expected, fetch_fn, wait_fn)
         results.append({"path": path, "expected": expected, "actual": actual})
         print(f"HTTP {path} -> {actual} (expected {expected})")
         if actual != expected:
